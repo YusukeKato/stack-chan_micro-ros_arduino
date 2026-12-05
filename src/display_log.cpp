@@ -23,6 +23,12 @@ void display_log_init(bool enable_screen) {
   M5.Display.setCursor(0, STATUS_HEIGHT);
 }
 
+void display_log_screen_off() {
+  screen_enabled = false;
+  M5.Display.setTextScroll(false);
+  M5.Display.clearScrollRect();
+}
+
 void display_log(const char *fmt, ...) {
   char buf[128];
   va_list args;

@@ -9,6 +9,7 @@
 #include "src/battery.h"
 #include "src/camera.h"
 #include "src/display_log.h"
+#include "src/face.h"
 #include "src/imu.h"
 #include "src/motor.h"
 #include "src/ros_utils.h"
@@ -60,6 +61,7 @@ void setup() {
   // (rcl timers are not used: micro-ROS has only 4 guard conditions, one per timer)
   if (ENABLE_MOTOR) num_handles += 1;    // joint_commands
   if (ENABLE_SPEAKER) num_handles += 1;  // tone
+  if (ENABLE_FACE) num_handles += 2;     // face expression, mouth
   if (num_handles > 0) {
     rcl_ret_t ret = rclc_executor_init(&executor, &support.context, num_handles, &allocator);
     if (!check(ret, "Executor init")) num_handles = 0;
@@ -73,6 +75,9 @@ void setup() {
   if (ENABLE_SPEAKER) setup_speaker(&node, &executor, SPEAKER_VOLUME);
 
   display_log("ROS 2 ready! (node: stackchan_node)");
+
+  // last: the face takes over the screen from the logs
+  if (ENABLE_FACE) setup_face(&node, &executor);
 }
 
 void loop() {
@@ -92,4 +97,5 @@ void loop() {
   if (ENABLE_BATTERY) update_battery();
   if (ENABLE_TOUCH) update_touch();
   if (ENABLE_IMU) update_imu();
+  if (ENABLE_FACE) update_face();
 }

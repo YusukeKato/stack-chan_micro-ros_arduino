@@ -1,6 +1,6 @@
 # stack-chan_micro-ros_arduino
 Base firmware to use [M5Stack StackChan](https://docs.m5stack.com/en/StackChan) from ROS 2 via micro-ROS (Arduino).
-It only bridges the hardware (motors, camera, sensors, speaker) to ROS 2 topics. Apps (face, speech, behaviors) run on the PC side.
+It bridges the hardware (motors, camera, sensors, speaker, screen) to ROS 2 topics. The face is drawn on the device; apps that decide the expression, speech and behaviors run on the PC side.
 
 <img width="320" height="240" alt="stack-chan_micro-ros_arduino_servo-motor" src="https://github.com/user-attachments/assets/99937d38-68b9-4965-a578-3f4c2f4793d5" />
 
@@ -16,6 +16,8 @@ Node: `stackchan_node`
 | `/stackchan/touch_intensities` | `std_msgs/msg/Int32MultiArray` | publish | 10 Hz | best effort |
 | `/stackchan/imu` | `sensor_msgs/msg/Imu` | publish | 10 Hz | best effort |
 | `/stackchan/tone` | `std_msgs/msg/Float32MultiArray` | subscribe | - | reliable |
+| `/stackchan/face/expression` | `std_msgs/msg/String` | subscribe | - | reliable |
+| `/stackchan/face/mouth` | `std_msgs/msg/Float32` | subscribe | - | best effort |
 
 Sensor topics are best effort so that publishing never waits for delivery. To subscribe from your own node, use a best effort QoS (e.g. `rclpy.qos.qos_profile_sensor_data`); a reliable subscriber receives nothing. `ros2 topic echo` / `hz` adapt automatically.
 The camera stays reliable because a frame is larger than one UDP packet (best effort cannot split it).
@@ -90,6 +92,8 @@ docker run -it --rm --net=host microros/micro-ros-agent:jazzy udp4 --port 8888 -
 7. Press the reset button on your StackChan to restart it.
 
 ## Screen
+With `ENABLE_FACE = true` (default), the screen shows the logs below until the micro-ROS Agent is connected and the ROS 2 setup is done, then switches to the face (see [Face](#face)). Logs keep going to Serial. With `ENABLE_FACE = false`, the screen keeps showing the logs.
+
 - Lines 1-6 (fixed, updated in place; values are rounded to fit one line):
   - `Joint  yaw 12.3  pitch 45.0 deg`
   - `Battery  93%  4.21 V  charging`
@@ -169,6 +173,18 @@ Range: 0-20000 Hz, 0-10000 ms (out of range is ignored with `[WARN]`). Frequency
 ros2 topic pub --once /stackchan/tone std_msgs/msg/Float32MultiArray "{data: [440.0, 500.0]}"
 ```
 
+### Face
+A simple face drawn with M5GFX: eyes, eyebrows and a mouth on a black background. Turn it off with `ENABLE_FACE = false` in `config.h`.
+
+- Expressions: `neutral` (default), `happy`, `sad`, `angry`, `surprised`, `sleepy`. An unknown name is ignored with `[WARN]`.
+- The eyes blink every 2-6 s (not in `happy` / `surprised` / `sleepy`).
+- Lip sync: send the mouth open level 0.0-1.0 (e.g. the normalized volume of the speech) at 20-30 Hz. Below 0.05 the mouth is closed; when no level arrives for 300 ms, the mouth closes. In `angry` the mouth opens wide and follows the level at once; in the other expressions it opens smaller and moves smoothly (about 0.3 s to open fully).
+
+```sh
+ros2 topic pub --once /stackchan/face/expression std_msgs/msg/String "{data: happy}"
+ros2 topic pub -r 20 --qos-reliability best_effort /stackchan/face/mouth std_msgs/msg/Float32 "{data: 0.8}"
+```
+
 ## File Structure
 ```
 stack-chan_micro-ros_arduino.ino  # main: Wi-Fi, micro-ROS node, executor
@@ -180,6 +196,7 @@ src/
   touch.h/.cpp        # touch_intensities
   imu.h/.cpp          # imu
   speaker.h/.cpp      # tone
+  face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
   display_log.h/.cpp  # logs to Serial and the screen
   ros_utils.h/.cpp    # stamp, string, publish and check helpers
   wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent

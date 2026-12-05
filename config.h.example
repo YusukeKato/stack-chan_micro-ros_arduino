@@ -23,4 +23,7 @@ const uint8_t SPEAKER_VOLUME = 128;
 // show logs on the screen (Serial log is always on)
 const bool ENABLE_DISPLAY_LOG = true;
 
+// show a face after connecting to the micro-ROS agent (false: the screen keeps showing logs)
+const bool ENABLE_FACE = true;
+
 #endif
