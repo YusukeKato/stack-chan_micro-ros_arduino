@@ -3,6 +3,7 @@
 
 #include <rcl/rcl.h>
 #include <rclc/executor.h>
+#include <rclc/rclc.h>
 
 // Simple face drawn with M5GFX only.
 //   /stackchan/face/expression (std_msgs/String) : neutral, happy, sad, angry, surprised, sleepy
