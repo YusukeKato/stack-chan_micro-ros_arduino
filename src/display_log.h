@@ -24,6 +24,10 @@ enum StatusLine {
 // enable_screen: true = show logs on the screen, false = keep the screen blank.
 void display_log_init(bool enable_screen);
 
+// Stop drawing logs and status lines on the screen (e.g. when the face takes it over).
+// Logs keep going to Serial.
+void display_log_screen_off();
+
 // Print one log line to Serial and the screen. printf-style.
 void display_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
