@@ -21,6 +21,10 @@ static const uint32_t BLINK_MIN_MS = 2000;  // blink interval (random)
 static const uint32_t BLINK_MAX_MS = 6000;
 static const uint32_t MOUTH_TIMEOUT_MS = 300;  // close the mouth when no level arrives
 static const int MOUTH_STEPS = 20;             // mouth level resolution (redraw only on change)
+// angry: the mouth follows the level at once and opens fully.
+// other expressions: smaller (MOUTH_SOFT_RY) and slower (at most MOUTH_SOFT_STEP per frame)
+static const int MOUTH_SOFT_RY = 16;   // max extra height [px] (angry: 26)
+static const int MOUTH_SOFT_STEP = 2;  // level change per frame (~0.3 s to open fully)
 
 // layout (320x240)
 static const int EYE_Y = 100;
@@ -40,7 +44,8 @@ static char expression_data[32];
 static std_msgs__msg__Float32 mouth_msg;
 
 static Expression expression = NEUTRAL;
-static int mouth_level = 0;  // 0..MOUTH_STEPS
+static int mouth_level = 0;   // 0..MOUTH_STEPS, drawn
+static int mouth_target = 0;  // 0..MOUTH_STEPS, received
 static uint32_t last_mouth_ms = 0;
 static bool blinking = false;
 static uint32_t next_blink_ms = 0;
@@ -50,20 +55,29 @@ static uint32_t last_draw_ms = 0;
 
 // ---- drawing ----
 
-static void draw_eye(int x) {
+static void draw_eye(int x, int sign) {  // sign: -1 left, +1 right (mirrored)
   if (blinking) {
     canvas.fillRect(x - EYE_R, EYE_Y - 2, EYE_R * 2, 2.5f, FG_COLOR);
     return;
   }
+  int outer = x + sign * (EYE_R + 4);  // outer edge (away from the center)
+  int inner = x - sign * (EYE_R + 4);
   switch (expression) {
     case HAPPY:  // upward arc "^"
       canvas.fillArc(x, EYE_Y + 8, EYE_R + 4, EYE_R - 3, 200, 340, FG_COLOR);
       break;
-    case SURPRISED:
+    case SURPRISED:  // big round eyes
       canvas.fillCircle(x, EYE_Y, EYE_R + 6, FG_COLOR);
       break;
-    case SLEEPY:  // lower half: half-closed
-      canvas.fillArc(x, EYE_Y, EYE_R, 0, 0, 180, FG_COLOR);
+    case ANGRY:  // glaring: cut the top along a line that slopes down to the inner side
+      canvas.fillCircle(x, EYE_Y, EYE_R + 2, FG_COLOR);
+      canvas.fillTriangle(outer, EYE_Y - EYE_R - 6, inner, EYE_Y - EYE_R - 6, inner, EYE_Y + 2,
+                          BG_COLOR);
+      canvas.fillTriangle(outer, EYE_Y - EYE_R - 6, inner, EYE_Y + 2, outer, EYE_Y - EYE_R + 4,
+                          BG_COLOR);
+      break;
+    case SLEEPY:  // closed, relaxed: downward arc (not a half-closed eye, which looks sad)
+      canvas.fillArc(x, EYE_Y - 12, EYE_R + 2, EYE_R - 2, 25, 155, FG_COLOR);
       break;
     default:
       canvas.fillCircle(x, EYE_Y, EYE_R, FG_COLOR);
@@ -79,11 +93,20 @@ static void draw_brow(int x, int sign) {  // sign: -1 left, +1 right (mirrored)
     case SAD:  // inner ends up
       canvas.drawWideLine(outer, BROW_Y + 6, inner, BROW_Y - 6, 2.5f, FG_COLOR);
       break;
-    case ANGRY:  // inner ends down
-      canvas.drawWideLine(outer, BROW_Y - 8, inner, BROW_Y + 6, 2.5f, FG_COLOR);
+    case ANGRY:  // inner ends down, steep
+      canvas.drawWideLine(outer, BROW_Y - 12, inner + sign * 6, BROW_Y + 14, 3.0f, FG_COLOR);
       break;
-    case SURPRISED:  // raised
-      canvas.drawWideLine(outer, BROW_Y - 14, inner, BROW_Y - 14, 2.5f, FG_COLOR);
+    case NEUTRAL:  // short, gently arched
+      canvas.fillArc(x, BROW_Y + 10, 16, 12, 235, 305, FG_COLOR);
+      break;
+    case HAPPY:  // short straight line, high and thin: keeps a clear gap from the "^" eyes
+      canvas.drawWideLine(x - 11, BROW_Y - 8, x + 11, BROW_Y - 8, 2.0f, FG_COLOR);
+      break;
+    case SLEEPY:  // flat and a little lowered: relaxed, drowsy
+      canvas.drawWideLine(x - 9, BROW_Y + 4, x + 9, BROW_Y + 4, 2.0f, FG_COLOR);
+      break;
+    case SURPRISED:  // short, raised high
+      canvas.fillArc(x, BROW_Y - 2, 16, 12, 230, 310, FG_COLOR);
       break;
     default:
       break;  // no brows
@@ -92,8 +115,9 @@ static void draw_brow(int x, int sign) {  // sign: -1 left, +1 right (mirrored)
 
 static void draw_mouth(int cx) {
   if (mouth_level > 0) {  // talking: open ellipse
-    int ry = 4 + 26 * mouth_level / MOUTH_STEPS;
-    canvas.fillEllipse(cx, MOUTH_Y, MOUTH_W / 2 - 10, ry, FG_COLOR);
+    bool soft = expression != ANGRY;
+    int ry = 4 + (soft ? MOUTH_SOFT_RY : 26) * mouth_level / MOUTH_STEPS;
+    canvas.fillEllipse(cx, MOUTH_Y, soft ? MOUTH_W / 2 - 16 : MOUTH_W / 2 - 10, ry, FG_COLOR);
     return;
   }
   switch (expression) {
@@ -103,11 +127,18 @@ static void draw_mouth(int cx) {
     case SAD:  // frown (upper arc)
       canvas.fillArc(cx, MOUTH_Y + 22, 34, 28, 210, 330, FG_COLOR);
       break;
-    case ANGRY:
-      canvas.fillRect(cx - 25, MOUTH_Y - 3, 50, 6, FG_COLOR);
+    case ANGRY:  // jagged zigzag line
+      for (int i = 0; i < 6; i++) {
+        int x0 = cx - 30 + i * 10;
+        int y0 = MOUTH_Y + (i % 2 ? -6 : 6);
+        canvas.drawWideLine(x0, y0, x0 + 10, MOUTH_Y + (i % 2 ? 6 : -6), 2.5f, FG_COLOR);
+      }
       break;
-    case SURPRISED:
-      canvas.fillCircle(cx, MOUTH_Y, 12, FG_COLOR);
+    case SLEEPY:  // small yawn
+      canvas.fillEllipse(cx, MOUTH_Y, 9, 12, FG_COLOR);
+      break;
+    case SURPRISED:  // small "o"
+      canvas.fillEllipse(cx, MOUTH_Y - 4, 8, 10, FG_COLOR);
       break;
     default:
       canvas.fillRect(cx - MOUTH_W / 2, MOUTH_Y - 3, MOUTH_W, 6, FG_COLOR);
@@ -120,9 +151,25 @@ static void draw_face() {
   canvas.fillScreen(BG_COLOR);
   draw_brow(cx - EYE_DX, -1);
   draw_brow(cx + EYE_DX, +1);
-  draw_eye(cx - EYE_DX);
-  draw_eye(cx + EYE_DX);
+  draw_eye(cx - EYE_DX, -1);
+  draw_eye(cx + EYE_DX, +1);
   draw_mouth(cx);
+  if (expression == SLEEPY) {  // "z Z" at the upper right
+    canvas.setTextColor(FG_COLOR);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font4);
+    canvas.drawString("z", cx + 100, 52);
+    canvas.setTextSize(2);
+    canvas.drawString("Z", cx + 130, 28);
+    canvas.setTextSize(1);
+  } else if (expression == SURPRISED) {  // "!" at the upper right
+    canvas.setTextColor(FG_COLOR);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font4);
+    canvas.setTextSize(2);
+    canvas.drawString("!", cx + 128, 36);
+    canvas.setTextSize(1);
+  }
   canvas.pushSprite(0, 0);
 }
 
@@ -150,10 +197,7 @@ static void mouth_callback(const void *msgin) {
   int level = (int)lroundf(v * MOUTH_STEPS);
   if (level <= 1) level = 0;  // below ~0.05: closed
   last_mouth_ms = millis();
-  if (level != mouth_level) {
-    mouth_level = level;
-    dirty = true;
-  }
+  mouth_target = level;  // update_face() moves mouth_level toward it
 }
 
 // ---- public ----
@@ -162,7 +206,7 @@ void update_face() {
   if (!canvas_ok) return;
   uint32_t now = millis();
 
-  bool can_blink = expression != HAPPY && expression != SLEEPY;
+  bool can_blink = expression != HAPPY && expression != SLEEPY && expression != SURPRISED;
   if (blinking && now >= blink_end_ms) {
     blinking = false;
     dirty = true;
@@ -173,13 +217,16 @@ void update_face() {
     dirty = true;
   }
 
-  if (mouth_level > 0 && now - last_mouth_ms > MOUTH_TIMEOUT_MS) {
-    mouth_level = 0;
-    dirty = true;
-  }
+  if (mouth_target > 0 && now - last_mouth_ms > MOUTH_TIMEOUT_MS) mouth_target = 0;
+  if (mouth_level != mouth_target) dirty = true;
 
   if (!dirty || now - last_draw_ms < FRAME_MS) return;
   last_draw_ms = now;
+  if (expression == ANGRY) {
+    mouth_level = mouth_target;
+  } else {  // limited per frame: smaller, slower movement
+    mouth_level += constrain(mouth_target - mouth_level, -MOUTH_SOFT_STEP, MOUTH_SOFT_STEP);
+  }
   dirty = false;
   uint32_t start = micros();
   draw_face();

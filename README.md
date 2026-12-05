@@ -177,8 +177,8 @@ ros2 topic pub --once /stackchan/tone std_msgs/msg/Float32MultiArray "{data: [44
 A simple face drawn with M5GFX: eyes, eyebrows and a mouth on a black background. Turn it off with `ENABLE_FACE = false` in `config.h`.
 
 - Expressions: `neutral` (default), `happy`, `sad`, `angry`, `surprised`, `sleepy`. An unknown name is ignored with `[WARN]`.
-- The eyes blink every 2-6 s (not in `happy` / `sleepy`).
-- Lip sync: send the mouth open level 0.0-1.0 (e.g. the normalized volume of the speech) at 20-30 Hz. Below 0.05 the mouth is closed; when no level arrives for 300 ms, the mouth closes.
+- The eyes blink every 2-6 s (not in `happy` / `surprised` / `sleepy`).
+- Lip sync: send the mouth open level 0.0-1.0 (e.g. the normalized volume of the speech) at 20-30 Hz. Below 0.05 the mouth is closed; when no level arrives for 300 ms, the mouth closes. In `angry` the mouth opens wide and follows the level at once; in the other expressions it opens smaller and moves smoothly (about 0.3 s to open fully).
 
 ```sh
 ros2 topic pub --once /stackchan/face/expression std_msgs/msg/String "{data: happy}"
