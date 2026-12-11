@@ -66,6 +66,14 @@ PITCH_MIN, PITCH_MAX = 0.0, 90.0  # [deg]
 EXPRESSIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy"]
 STEP_SEC = 0.55  # wait between the poses of a gesture (0.4 s: the servos turned back early)
 
+KEEP_PARAM = {
+    "type": "boolean",
+    "description": (
+        "true: 返事のあとも正面・普通の顔に戻さず、このまま保つ。"
+        "「そのまま」「ずっと」「〜し続けて」と頼まれたときだけ true"
+    ),
+}
+
 TOOLS = [
     {
         "type": "function",
@@ -87,6 +95,7 @@ TOOLS = [
                 "properties": {
                     "yaw_deg": {"type": "number", "description": "スタックチャンから見て右が正、左が負 [度]"},
                     "pitch_deg": {"type": "number", "description": "上が正、0が正面 [度]"},
+                    "keep": KEEP_PARAM,
                 },
             },
         },
@@ -120,7 +129,10 @@ TOOLS = [
             "description": "顔の表情を変える。",
             "parameters": {
                 "type": "object",
-                "properties": {"expression": {"type": "string", "enum": EXPRESSIONS}},
+                "properties": {
+                    "expression": {"type": "string", "enum": EXPRESSIONS},
+                    "keep": KEEP_PARAM,
+                },
                 "required": ["expression"],
             },
         },
@@ -298,6 +310,7 @@ class TalkNode(Node):
         self.gesture_lock = threading.Lock()
         # back to the front and neutral after the reply has been spoken
         self.body_changed = False
+        self.keep_pose = False  # asked to keep the pose: no reset after this reply
         self.reset_timer = None
         self.create_subscription(String, "/stackchan/talk/state", self.on_state, 10)
         self.play_pub = self.create_publisher(String, "/stackchan/voice/play", 10)
@@ -353,7 +366,7 @@ class TalkNode(Node):
     def on_joint(self, msg):
         for name, pos in zip(msg.name, msg.position):
             if name == "yaw_joint":
-                self.joint[0] = math.degrees(pos)
+                self.joint[0] = -math.degrees(pos)  # right positive, as in look()
             elif name == "pitch_joint":
                 self.joint[1] = math.degrees(pos)
 
@@ -361,7 +374,7 @@ class TalkNode(Node):
         if self.reset_timer:
             self.reset_timer.cancel()
             self.reset_timer = None
-        if msg.data == "idle" and self.body_changed:
+        if msg.data == "idle" and self.body_changed and not self.keep_pose:
             self.schedule_reset()
 
     def schedule_reset(self):
@@ -431,6 +444,7 @@ class TalkNode(Node):
         messages = [{"role": "system", "content": system}]
         messages += self.history + [{"role": "user", "content": text}]
         tools = None if self.args.no_body else TOOLS
+        self.keep_pose = False
         msg = chat(self.api_key, self.args.chat_model, messages, tools)
         reply = (msg.get("content") or "").strip()
         calls = msg.get("tool_calls") or []
@@ -443,7 +457,7 @@ class TalkNode(Node):
                 reply = (chat(self.api_key, self.args.chat_model, messages).get("content") or "").strip()
         self.get_logger().info(f"reply ({time.monotonic() - t0:.1f} s): {reply!r}")
         if not reply:
-            if calls:
+            if calls and not self.keep_pose:
                 self.schedule_reset()  # nothing to speak: no "idle" after speaking comes
             else:
                 self.play("unknown")
@@ -464,6 +478,8 @@ class TalkNode(Node):
             args = {}
         self.get_logger().info(f"tool: {name} {args}")
         self.body_changed = True
+        if args.get("keep"):
+            self.keep_pose = True
         if name == "look":
             yaw = args.get("yaw_deg", self.joint[0])
             pitch = args.get("pitch_deg", self.joint[1])
@@ -482,13 +498,13 @@ class TalkNode(Node):
         return f"unknown function: {name}"
 
     def move(self, yaw, pitch):
-        """yaw: StackChan's own right is positive (checked on the device: positive yaw_joint
-        turns it to its right). pitch: up is positive. [deg]"""
+        """yaw: StackChan's own right is positive (yaw_joint is positive to the left, REP-103,
+        so the sign is flipped). pitch: up is positive. [deg]"""
         yaw = max(-YAW_LIMIT, min(YAW_LIMIT, float(yaw)))
         pitch = max(PITCH_MIN, min(PITCH_MAX, float(pitch)))
         msg = JointState()
         msg.name = ["yaw_joint", "pitch_joint"]
-        msg.position = [math.radians(yaw), math.radians(pitch)]
+        msg.position = [math.radians(-yaw), math.radians(pitch)]
         self.joint_pub.publish(msg)
         return yaw, pitch
 

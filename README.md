@@ -267,7 +267,7 @@ python3 tools/talk/stackchan_talk.py
 
 Main options: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
 
-StackChan also moves when asked (OpenAI function calling): look at an angle (e.g. 「右を向いて」「上を向いて」; left / right as seen from StackChan), nod, shake its head, change the expression. 2 s after the reply (`--reset-delay`) it looks to the front with the neutral face again. The node publishes to `/stackchan/joint_commands` and `/stackchan/face/expression`; turn it off with `--no-body`.
+StackChan also moves when asked (OpenAI function calling): look at an angle (e.g. 「右を向いて」「上を向いて」; left / right as seen from StackChan), nod, shake its head, change the expression. 2 s after the reply (`--reset-delay`) it looks to the front with the neutral face again, unless asked to keep the pose (「そのまま」「ずっと」). The node publishes to `/stackchan/joint_commands` and `/stackchan/face/expression`; turn it off with `--no-body`.
 
 Talk by text (skips speech recognition), or read any text aloud (no OpenAI needed):
 
