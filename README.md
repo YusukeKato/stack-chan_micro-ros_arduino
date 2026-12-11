@@ -202,7 +202,7 @@ Plays voice clips (WAV) stored in the flash (LittleFS). Turn it off with `ENABLE
 - While a clip plays, the mouth of the face moves with its volume (lip sync on the device).
 
 ```sh
-ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: red}"
+ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: hello}"
 ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: 'yes'}"
 ```
 
