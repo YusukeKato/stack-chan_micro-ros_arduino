@@ -27,6 +27,10 @@ void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms,
 // Call every loop(): touch detection, recording, sending, timeouts and the face mark.
 void update_talk();
 
+// True from the touch until the reply is played. The camera pauses then: its frames share the
+// reliable output stream (about 2 KB) with the mic chunks and would fill it.
+bool talk_busy();
+
 // True while a reply is expected or arriving: spin the executor more often then.
 bool talk_expects_data();
 

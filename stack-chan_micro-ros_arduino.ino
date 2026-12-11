@@ -111,7 +111,7 @@ void loop() {
   }
   delay(1);
   if (ENABLE_MOTOR) update_motor();
-  if (ENABLE_CAMERA) update_camera();
+  if (ENABLE_CAMERA && !(ENABLE_TALK && talk_busy())) update_camera();
   if (ENABLE_BATTERY) update_battery();
   if (ENABLE_TOUCH) update_touch();
   if (ENABLE_IMU) update_imu();

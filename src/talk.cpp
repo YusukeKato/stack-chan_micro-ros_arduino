@@ -17,7 +17,7 @@ static const uint32_t TOUCH_PERIOD_MS = 50;         // touch sensor read interva
 static const uint32_t TOUCH_COOLDOWN_MS = 1000;     // ignore touches right after a conversation
 static const uint32_t THINKING_TIMEOUT_MS = 30000;  // give up waiting for the reply
 static const uint32_t RECEIVE_TIMEOUT_MS = 5000;    // give up when no chunk arrives
-static const int PUBLISH_RETRIES = 3;               // per chunk
+static const uint32_t CHUNK_RETRY_MS = 2000;        // retry an unconfirmed chunk this long
 static const size_t MAX_REPLY_BYTES = 1 << 20;      // 1 MB (about 30 s at 16 kHz)
 static const size_t WAV_HEADER_BYTES = 44;
 static const size_t SUB_DEPTH = 100;  // agent-side queue of the voice chunk subscription
@@ -45,7 +45,8 @@ static uint8_t mic_data[TALK_HEADER_BYTES + TALK_CHUNK_BYTES];
 static uint16_t utterance_id = 0;
 static uint16_t send_index = 0;
 static uint16_t send_count = 0;
-static int send_retries = 0;
+static uint32_t chunk_start_ms = 0;  // first try of the current chunk
+static int send_failures = 0;        // publishes not confirmed (for the log)
 
 // receiving
 static rcl_subscription_t voice_sub;
@@ -161,7 +162,8 @@ static void update_listening() {
   utterance_id++;
   send_index = 0;
   send_count = (bytes + TALK_CHUNK_BYTES - 1) / TALK_CHUNK_BYTES;
-  send_retries = 0;
+  send_failures = 0;
+  chunk_start_ms = millis();
   display_log("Talk: sending #%u (%u KB, %u chunks)", (unsigned)utterance_id,
               (unsigned)(bytes / 1024), (unsigned)send_count);
   set_state(SENDING);
@@ -178,15 +180,18 @@ static void update_sending() {
   put_le(mic_data + 4, send_count, 2);
   memcpy(mic_data + TALK_HEADER_BYTES, rec_buf + offset, len);
   mic_msg.data.size = TALK_HEADER_BYTES + len;
-  if (!publish(&mic_pub, &mic_msg) && ++send_retries < PUBLISH_RETRIES) return;  // retry
-  if (send_retries >= PUBLISH_RETRIES) {
+  // false: not confirmed within the publish timeout (e.g. the reliable stream is full).
+  // Try again in the next loop; the PC drops duplicates.
+  if (!publish(&mic_pub, &mic_msg)) {
+    send_failures++;
+    if (millis() - chunk_start_ms < CHUNK_RETRY_MS) return;
     display_log("[WARN] Talk: chunk %u not confirmed", (unsigned)send_index);
   }
-  send_retries = 0;
+  chunk_start_ms = millis();
   if (++send_index < send_count) return;
   uint32_t ms = millis() - state_ms;
-  display_log("Talk: sent in %lu ms (%.1f KB/s)", (unsigned long)ms,
-              ms > 0 ? bytes / 1.024f / ms : 0.0f);
+  display_log("Talk: sent in %lu ms (%.1f KB/s, %d retries)", (unsigned long)ms,
+              ms > 0 ? bytes / 1.024f / ms : 0.0f, send_failures);
   set_state(THINKING);
 }
 
@@ -255,6 +260,8 @@ static void voice_callback(const void *msgin) {
 }
 
 // ---- public ----
+
+bool talk_busy() { return ready && state != IDLE; }
 
 bool talk_expects_data() { return ready && (state == THINKING || state == RECEIVING); }
 
