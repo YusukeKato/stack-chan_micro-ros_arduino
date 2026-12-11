@@ -500,6 +500,64 @@ class TalkNode(Node):
                 self.move(y, p)
                 time.sleep(self.args.gesture_step)
 
+    def say(self, text):
+        t0 = time.monotonic()
+        wav_bytes = voicevox(self.args.engine, text, self.args.speaker, self.args.speed)
+        sec, _ = wav_info(wav_bytes)
+        self.get_logger().info(
+            f"voicevox ({time.monotonic() - t0:.1f} s): {sec:.1f} s, {len(wav_bytes) / 1024:.0f} KB"
+        )
+        if len(wav_bytes) > MAX_REPLY_BYTES:
+            self.get_logger().warn("reply too long for StackChan (max 1 MB), not sent")
+            self.play("error")
+            return
+        self.send(wav_bytes)
+
+    def send(self, wav_bytes):
+        """Selective repeat: send the chunks in a window from the first chunk StackChan is
+        missing, and resend a chunk only when the acks say it is still missing after
+        --resend-timeout."""
+        self.reply_id = (self.reply_id + 1) % 65536
+        rid = self.reply_id
+        chunks = list(split_chunks(rid, wav_bytes))
+        count = len(chunks)
+        received = [False] * count
+        sent_at = [0.0] * count  # last send time (0: never)
+        base = 0  # first chunk StackChan is missing
+        sent = 0
+        t0 = time.monotonic()
+        while base < count:
+            now = time.monotonic()
+            for i in range(base, min(count, base + self.args.window)):
+                if received[i] or (sent_at[i] and now - sent_at[i] < self.args.resend_timeout):
+                    continue
+                self.chunk_pub.publish(UInt8MultiArray(data=chunks[i]))
+                sent_at[i] = time.monotonic()
+                sent += 1
+                if self.args.chunk_interval > 0:
+                    time.sleep(self.args.chunk_interval)
+            self.ack_event.wait(0.02)
+            self.ack_event.clear()
+            aid, first_missing, bits = self.ack
+            if aid == rid:
+                for i in range(base, min(first_missing, count)):
+                    received[i] = True
+                for b in range(32):
+                    if bits >> b & 1 and first_missing + 1 + b < count:
+                        received[first_missing + 1 + b] = True
+                base = max(base, first_missing)
+            if time.monotonic() - t0 > 30.0:
+                self.get_logger().warn(f"reply #{rid}: gave up at {base}/{count} chunks")
+                return
+        sec = time.monotonic() - t0
+        self.get_logger().info(
+            f"sent reply #{rid}: {count} chunks ({len(wav_bytes) / 1024:.0f} KB) in {sec:.2f} s "
+            f"({len(wav_bytes) / 1024 / max(sec, 1e-3):.0f} KB/s), {sent - count} resent"
+        )
+
+    def play(self, name):
+        self.play_pub.publish(String(data=name))
+
 
 def main():
     parser = argparse.ArgumentParser(description="StackChan conversation node")
