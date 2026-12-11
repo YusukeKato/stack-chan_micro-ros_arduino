@@ -245,21 +245,15 @@ The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
 - If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
 ### Talk
-Talk with StackChan: touch the head, speak for up to 8 seconds, and StackChan answers with its voice. Off by default: turn it on with `ENABLE_TALK = true` in `config.h` (it needs an OpenAI API key on the PC).
+Touch the head and speak (up to 8 s); StackChan answers with its voice. Off by default: set `ENABLE_TALK = true` in `config.h`. While it is on, the tone topic (`/stackchan/tone`) is off (micro-ROS allows only 5 subscriptions).
 
-micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/tone`, [Speaker](#speaker)) is off while `ENABLE_TALK = true`.
+1. Recording starts on a touch (red dot on the face) and stops 1 s after you stop speaking. With no speech in 4 s, it is canceled (`unknown` is played).
+2. The recording goes to the PC node, which makes a short reply with the OpenAI API and reads it with VOICEVOX ("..." on the face while waiting).
+3. StackChan plays the reply with lip sync.
 
-1. Touching the head sensor (front, middle or back) starts recording (16 kHz / 16 bit / mono). A red dot is shown on the face while recording. Recording stops 1 s after you stop speaking, or after `TALK_RECORD_MS` (8 s by default). The first 0.5 s (the touch noise) is ignored and speech means 0.3 s of loud sound in a row. When no speech is heard in the first 4 s, it is canceled and StackChan says `unknown`. The thresholds are at the top of `src/talk.cpp`; the log line `Talk: end of speech at ... (speech ... ms, block rms ...)` helps to tune them.
-2. The recording is sent to the PC as a WAV file in 1 KB chunks on `/stackchan/mic/chunk`. "..." is shown on the face until the reply arrives.
-3. The PC node `tools/talk/stackchan_talk.py` turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat, 1-2 sentences) and reads it with VOICEVOX.
-4. The reply WAV comes back in chunks on `/stackchan/voice/chunk` and is played with lip sync.
+The chunk format and the protocol are described in `src/talk.h`.
 
-A chunk (`data` of `UInt8MultiArray`) is a 6 byte header (utterance id, chunk index from 0, number of chunks; uint16 little endian each) followed by a piece of the WAV file: 1000 bytes on `/stackchan/mic/chunk` (reliable), 400 bytes on `/stackchan/voice/chunk` (best effort, one UDP packet). Reply chunks can be lost on the way, so StackChan reports its progress on `/stackchan/voice/ack` (`[reply id, first missing chunk, received chunks, number of chunks, bitmap]`; bit i of the bitmap = chunk "first missing + 1 + i" received). The PC node sends a window of `--window` chunks from the first missing one and resends only the missing chunks. (Reliable chunks were tried first: they piled up in the micro-ROS Agent's queue and arrived late.)
-`/stackchan/talk/state` is one of `idle`, `listening`, `sending`, `thinking`, `receiving`, `speaking`.
-Any WAV (16 kHz / 16 bit / mono, up to 1 MB) sent on `/stackchan/voice/chunk` is played, so other nodes can make StackChan speak too.
-
-#### PC node
-You need an [OpenAI API key](https://platform.openai.com/api-keys) (the API is billed separately from ChatGPT subscriptions) and the VOICEVOX engine. No pip packages are needed.
+PC node (needs an [OpenAI API key](https://platform.openai.com/api-keys), billed separately from ChatGPT):
 
 ```sh
 docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
@@ -271,29 +265,15 @@ export OPENAI_API_KEY=sk-...
 python3 tools/talk/stackchan_talk.py
 ```
 
-| Option | Default | |
-|---|---|---|
-| `--stt-model` | `gpt-4o-mini-transcribe` | speech to text model |
-| `--chat-model` | `gpt-5.4-mini` | reply model |
-| `--system-prompt` | (Japanese, 1-2 sentences) | character and reply length |
-| `--history` | `5` | turns remembered for the next reply |
-| `--speaker` | `8` | VOICEVOX style id (8: 春日部つむぎ) |
-| `--speed` | `1.0` | VOICEVOX speed |
-| `--window` | `16` | chunks sent ahead of StackChan's ack |
-| `--chunk-interval` | `0.01` | wait between chunks sent to StackChan [s] |
-| `--resend-timeout` | `0.3` | resend a chunk still missing after this long [s] |
-| `--save-dir` | (none) | save the recorded WAVs (to check the mic) |
+Main options: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
 
-The node also reads any text aloud without OpenAI, and publishes what it heard and replied:
+Read any text aloud (no OpenAI needed):
 
 ```sh
-ros2 topic pub --once /stackchan/talk/say std_msgs/msg/String "{data: こんにちは、スタックチャンです}"
-ros2 topic echo /stackchan/talk/heard
-ros2 topic echo /stackchan/talk/reply
-ros2 topic echo /stackchan/talk/state
+ros2 topic pub --once /stackchan/talk/say std_msgs/msg/String "{data: こんにちは}"
 ```
 
-When the speech is not recognized, StackChan says `unknown` (わかりません); on an API or network error, `error`. The replies use VOICEVOX:春日部つむぎ (see [Voice clip license](#voice-clip-license) for the credit).
+The replies use VOICEVOX:春日部つむぎ (see [Voice clip license](#voice-clip-license)).
 
 ## License
 The source code is under the [MIT License](LICENSE). The voice clips in `data/voice/` are not: see [Voice clip license](#voice-clip-license).
