@@ -34,6 +34,10 @@ static double sub_position[JOINT_COUNT];
 static double sub_velocity[JOINT_COUNT];
 static double sub_effort[JOINT_COUNT];
 
+static uint32_t last_command_ms = 0;
+
+uint32_t motor_last_command_ms() { return last_command_ms; }
+
 static int rad_to_servo(double rad) { return (int)lround(rad * 1800.0 / PI); }
 static double servo_to_rad(int angle) { return angle * PI / 1800.0; }
 
@@ -79,6 +83,7 @@ static void joint_subscription_callback(const void *msgin) {
     }
   }
 
+  last_command_ms = millis();
   char cmd_text[JOINT_COUNT][16] = {"-", "-"};
   for (int j = 0; j < JOINT_COUNT; j++) {
     if (!has_target[j]) continue;
