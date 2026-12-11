@@ -66,14 +66,6 @@ PITCH_MIN, PITCH_MAX = 0.0, 90.0  # [deg]
 EXPRESSIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy"]
 STEP_SEC = 0.55  # wait between the poses of a gesture (0.4 s: the servos turned back early)
 
-KEEP_PARAM = {
-    "type": "boolean",
-    "description": (
-        "true: 返事のあとも正面・普通の顔に戻さず、このまま保つ。"
-        "「そのまま」「ずっと」「〜し続けて」と頼まれたときだけ true"
-    ),
-}
-
 TOOLS = [
     {
         "type": "function",
@@ -84,7 +76,7 @@ TOOLS = [
                 "左右は、スタックチャン自身から見た向き。"
                 f"yaw は右が正、左が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
                 f"pitch は上が正({PITCH_MIN:.0f}〜{PITCH_MAX:.0f}、正面より下は向けない)。"
-                "省略した軸は今の角度のまま。"
+                "省略した軸は今の角度のまま。向いた角度は、次に指示されるまでそのまま保つ。"
                 "目安: 正面は yaw=0 と pitch=0 の両方を指定する。右は yaw=40、左は yaw=-40、"
                 "上は pitch=30、右上は yaw=40 pitch=30、左上は yaw=-40 pitch=30。"
                 "「少し」「もう少し」は今の角度から10〜15度、「もっと」「思いきり」は30度以上動かす。"
@@ -95,7 +87,6 @@ TOOLS = [
                 "properties": {
                     "yaw_deg": {"type": "number", "description": "スタックチャンから見て右が正、左が負 [度]"},
                     "pitch_deg": {"type": "number", "description": "上が正、0が正面 [度]"},
-                    "keep": KEEP_PARAM,
                 },
             },
         },
@@ -104,7 +95,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "nod",
-            "description": "うなずく(首を縦に振る)。同意や返事のときに使う。",
+            "description": "うなずく(首を縦に振る)。同意や返事のときに使う。正面に戻ってから行い、終わると正面を向く。",
             "parameters": {
                 "type": "object",
                 "properties": {"times": {"type": "integer", "description": "回数 1〜5、既定 2"}},
@@ -115,7 +106,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "shake_head",
-            "description": "首を横に振る。否定や「いやいや」のときに使う。",
+            "description": "首を横に振る。否定や「いやいや」のときに使う。正面に戻ってから行い、終わると正面を向く。",
             "parameters": {
                 "type": "object",
                 "properties": {"times": {"type": "integer", "description": "往復回数 1〜5、既定 2"}},
@@ -126,13 +117,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "set_expression",
-            "description": "顔の表情を変える。",
+            "description": "顔の表情を変える。返事を話し終えると普通の顔に戻る。",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "expression": {"type": "string", "enum": EXPRESSIONS},
-                    "keep": KEEP_PARAM,
-                },
+                "properties": {"expression": {"type": "string", "enum": EXPRESSIONS}},
                 "required": ["expression"],
             },
         },
@@ -308,9 +296,8 @@ class TalkNode(Node):
         self.joint_pub = self.create_publisher(JointState, "/stackchan/joint_commands", 10)
         self.expression_pub = self.create_publisher(String, "/stackchan/face/expression", 10)
         self.gesture_lock = threading.Lock()
-        # back to the front and neutral after the reply has been spoken
-        self.body_changed = False
-        self.keep_pose = False  # asked to keep the pose: no reset after this reply
+        # the face goes back to neutral after the reply has been spoken (the head stays)
+        self.expression_changed = False
         self.reset_timer = None
         self.create_subscription(String, "/stackchan/talk/state", self.on_state, 10)
         self.play_pub = self.create_publisher(String, "/stackchan/voice/play", 10)
@@ -374,7 +361,7 @@ class TalkNode(Node):
         if self.reset_timer:
             self.reset_timer.cancel()
             self.reset_timer = None
-        if msg.data == "idle" and self.body_changed and not self.keep_pose:
+        if msg.data == "idle" and self.expression_changed:
             self.schedule_reset()
 
     def schedule_reset(self):
@@ -384,11 +371,9 @@ class TalkNode(Node):
         self.reset_timer.start()
 
     def reset_body(self):
-        with self.gesture_lock:
-            self.body_changed = False
-            self.expression_pub.publish(String(data="neutral"))
-            self.move(0.0, 0.0)
-        self.get_logger().info("body reset: neutral, front")
+        self.expression_changed = False
+        self.expression_pub.publish(String(data="neutral"))
+        self.get_logger().info("face reset: neutral")
 
     def on_text(self, msg):
         self.jobs.put(("text", msg.data))
@@ -444,7 +429,6 @@ class TalkNode(Node):
         messages = [{"role": "system", "content": system}]
         messages += self.history + [{"role": "user", "content": text}]
         tools = None if self.args.no_body else TOOLS
-        self.keep_pose = False
         msg = chat(self.api_key, self.args.chat_model, messages, tools)
         reply = (msg.get("content") or "").strip()
         calls = msg.get("tool_calls") or []
@@ -457,7 +441,7 @@ class TalkNode(Node):
                 reply = (chat(self.api_key, self.args.chat_model, messages).get("content") or "").strip()
         self.get_logger().info(f"reply ({time.monotonic() - t0:.1f} s): {reply!r}")
         if not reply:
-            if calls and not self.keep_pose:
+            if calls and self.expression_changed:
                 self.schedule_reset()  # nothing to speak: no "idle" after speaking comes
             else:
                 self.play("unknown")
@@ -477,9 +461,6 @@ class TalkNode(Node):
         except json.JSONDecodeError:
             args = {}
         self.get_logger().info(f"tool: {name} {args}")
-        self.body_changed = True
-        if args.get("keep"):
-            self.keep_pose = True
         if name == "look":
             yaw = args.get("yaw_deg", self.joint[0])
             pitch = args.get("pitch_deg", self.joint[1])
@@ -494,6 +475,7 @@ class TalkNode(Node):
             if expression not in EXPRESSIONS:
                 return f"unknown expression: {expression}"
             self.expression_pub.publish(String(data=expression))
+            self.expression_changed = expression != "neutral"
             return "ok"
         return f"unknown function: {name}"
 
@@ -510,75 +492,13 @@ class TalkNode(Node):
 
     def gesture(self, name, times):
         with self.gesture_lock:
-            yaw, pitch = self.joint
-            if name == "nod":  # down and up (the head cannot look below 0, so start at 20+)
-                high = max(pitch, 20.0)
-                poses = [(yaw, high)] if high != pitch else []
-                poses += [(yaw, high - 20.0), (yaw, high)] * times
-            else:  # left and right around the current yaw
-                center = max(-YAW_LIMIT + 30, min(YAW_LIMIT - 30, yaw))
-                poses = [(center + 30.0, pitch), (center - 30.0, pitch)] * times
-            for y, p in poses + [(yaw, pitch)]:
+            if name == "nod":  # from the front: a little up, then down to the front
+                poses = [(0.0, 15.0)] + [(0.0, 0.0), (0.0, 15.0)] * times
+            else:  # from the front: right and left
+                poses = [(0.0, 0.0)] + [(30.0, 0.0), (-30.0, 0.0)] * times
+            for y, p in poses + [(0.0, 0.0)]:
                 self.move(y, p)
                 time.sleep(self.args.gesture_step)
-
-    def say(self, text):
-        t0 = time.monotonic()
-        wav_bytes = voicevox(self.args.engine, text, self.args.speaker, self.args.speed)
-        sec, _ = wav_info(wav_bytes)
-        self.get_logger().info(
-            f"voicevox ({time.monotonic() - t0:.1f} s): {sec:.1f} s, {len(wav_bytes) / 1024:.0f} KB"
-        )
-        if len(wav_bytes) > MAX_REPLY_BYTES:
-            self.get_logger().warn("reply too long for StackChan (max 1 MB), not sent")
-            self.play("error")
-            return
-        self.send(wav_bytes)
-
-    def send(self, wav_bytes):
-        """Selective repeat: send the chunks in a window from the first chunk StackChan is
-        missing, and resend a chunk only when the acks say it is still missing after
-        --resend-timeout."""
-        self.reply_id = (self.reply_id + 1) % 65536
-        rid = self.reply_id
-        chunks = list(split_chunks(rid, wav_bytes))
-        count = len(chunks)
-        received = [False] * count
-        sent_at = [0.0] * count  # last send time (0: never)
-        base = 0  # first chunk StackChan is missing
-        sent = 0
-        t0 = time.monotonic()
-        while base < count:
-            now = time.monotonic()
-            for i in range(base, min(count, base + self.args.window)):
-                if received[i] or (sent_at[i] and now - sent_at[i] < self.args.resend_timeout):
-                    continue
-                self.chunk_pub.publish(UInt8MultiArray(data=chunks[i]))
-                sent_at[i] = time.monotonic()
-                sent += 1
-                if self.args.chunk_interval > 0:
-                    time.sleep(self.args.chunk_interval)
-            self.ack_event.wait(0.02)
-            self.ack_event.clear()
-            aid, first_missing, bits = self.ack
-            if aid == rid:
-                for i in range(base, min(first_missing, count)):
-                    received[i] = True
-                for b in range(32):
-                    if bits >> b & 1 and first_missing + 1 + b < count:
-                        received[first_missing + 1 + b] = True
-                base = max(base, first_missing)
-            if time.monotonic() - t0 > 30.0:
-                self.get_logger().warn(f"reply #{rid}: gave up at {base}/{count} chunks")
-                return
-        sec = time.monotonic() - t0
-        self.get_logger().info(
-            f"sent reply #{rid}: {count} chunks ({len(wav_bytes) / 1024:.0f} KB) in {sec:.2f} s "
-            f"({len(wav_bytes) / 1024 / max(sec, 1e-3):.0f} KB/s), {sent - count} resent"
-        )
-
-    def play(self, name):
-        self.play_pub.publish(String(data=name))
 
 
 def main():
@@ -605,7 +525,7 @@ def main():
         "--reset-delay",
         type=float,
         default=2.0,
-        help="back to the front and neutral this long after speaking [s] (negative: never)",
+        help="back to the neutral face this long after speaking [s] (negative: never)",
     )
     parser.add_argument(
         "--gesture-step", type=float, default=STEP_SEC, help="wait between gesture poses [s]"
