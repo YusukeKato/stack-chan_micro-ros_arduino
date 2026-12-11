@@ -10,6 +10,7 @@ Topics (chunk = 6 byte header + WAV bytes, see src/talk.h):
   /stackchan/voice/chunk (std_msgs/UInt8MultiArray, publish)  : voice to play
   /stackchan/voice/ack   (std_msgs/Int32MultiArray, subscribe): StackChan's reception progress
   /stackchan/talk/say    (std_msgs/String, subscribe): read this text aloud (no OpenAI needed)
+  /stackchan/talk/text   (std_msgs/String, subscribe): talk by text (skips speech recognition)
   /stackchan/talk/heard  (std_msgs/String, publish)  : recognized text
   /stackchan/talk/reply  (std_msgs/String, publish)  : reply text
 
@@ -23,6 +24,7 @@ import argparse
 import array
 import io
 import json
+import math
 import os
 import queue
 import random
@@ -39,6 +41,7 @@ import wave
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Int32MultiArray, String, UInt8MultiArray
 
 HEADER = struct.Struct("<HHH")  # utterance id, chunk index, number of chunks
@@ -52,7 +55,73 @@ SYSTEM_PROMPT = (
     "相手の話に、やさしく親しみやすい話し言葉で答えてください。"
     "返答は音声で読み上げるので、1〜2文、60文字以内にしてください。"
     "絵文字、記号、箇条書き、URLは使わないでください。"
+    "首を動かしたり表情を変えたりするよう頼まれたら、関数を使って体を動かしてください。"
+    "会話に合わせて、ときどき自分から表情を変えたりうなずいたりしてもかまいません。"
 )
+
+# ---- body (function calling) ----
+
+YAW_LIMIT = 120.0  # [deg] the servo allows 128
+PITCH_MIN, PITCH_MAX = 0.0, 90.0  # [deg]
+EXPRESSIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy"]
+STEP_SEC = 0.4  # wait between the poses of a gesture
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "look",
+            "description": (
+                "首を指定した角度に向ける。角度は度で、正面が yaw=0, pitch=0。"
+                f"yaw は左が正、右が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
+                f"pitch は上が正({PITCH_MIN:.0f}〜{PITCH_MAX:.0f}、正面より下は向けない)。"
+                "省略した軸は今の角度のまま。「もう少し右」のような相対的な指示は、"
+                "今の角度(システムメッセージに書いてある)から計算する。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "yaw_deg": {"type": "number", "description": "左が正、右が負 [度]"},
+                    "pitch_deg": {"type": "number", "description": "上が正、0が正面 [度]"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "nod",
+            "description": "うなずく(首を縦に振る)。同意や返事のときに使う。",
+            "parameters": {
+                "type": "object",
+                "properties": {"times": {"type": "integer", "description": "回数 1〜5、既定 2"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "shake_head",
+            "description": "首を横に振る。否定や「いやいや」のときに使う。",
+            "parameters": {
+                "type": "object",
+                "properties": {"times": {"type": "integer", "description": "往復回数 1〜5、既定 2"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_expression",
+            "description": "顔の表情を変える。",
+            "parameters": {
+                "type": "object",
+                "properties": {"expression": {"type": "string", "enum": EXPRESSIONS}},
+                "required": ["expression"],
+            },
+        },
+    },
+]
 
 
 # ---- OpenAI (urllib only) ----
@@ -92,12 +161,13 @@ def transcribe(api_key, model, wav_bytes, language="ja"):
     return res.get("text", "").strip()
 
 
-def chat(api_key, model, messages, max_tokens=300):
-    body = json.dumps(
-        {"model": model, "messages": messages, "max_completion_tokens": max_tokens}
-    ).encode()
-    res = openai_request("/chat/completions", api_key, body, "application/json")
-    return res["choices"][0]["message"]["content"].strip()
+def chat(api_key, model, messages, tools=None, max_tokens=300):
+    """Returns the assistant message (dict with "content" and maybe "tool_calls")."""
+    req = {"model": model, "messages": messages, "max_completion_tokens": max_tokens}
+    if tools:
+        req["tools"] = tools
+    res = openai_request("/chat/completions", api_key, json.dumps(req).encode(), "application/json")
+    return res["choices"][0]["message"]
 
 
 # ---- VOICEVOX ----
@@ -216,6 +286,12 @@ class TalkNode(Node):
             best_effort,
         )
         self.create_subscription(String, "/stackchan/talk/say", self.on_say, 10)
+        self.create_subscription(String, "/stackchan/talk/text", self.on_text, 10)
+        self.joint = [0.0, 0.0]  # current [yaw, pitch] [deg]
+        self.create_subscription(JointState, "/stackchan/joint_states", self.on_joint, best_effort)
+        self.joint_pub = self.create_publisher(JointState, "/stackchan/joint_commands", 10)
+        self.expression_pub = self.create_publisher(String, "/stackchan/face/expression", 10)
+        self.gesture_lock = threading.Lock()
         self.play_pub = self.create_publisher(String, "/stackchan/voice/play", 10)
         self.heard_pub = self.create_publisher(String, "/stackchan/talk/heard", 10)
         self.reply_pub = self.create_publisher(String, "/stackchan/talk/reply", 10)
@@ -266,6 +342,16 @@ class TalkNode(Node):
             self.ack = (msg.data[0], msg.data[1], msg.data[4] & 0xFFFFFFFF)
             self.ack_event.set()
 
+    def on_joint(self, msg):
+        for name, pos in zip(msg.name, msg.position):
+            if name == "yaw_joint":
+                self.joint[0] = math.degrees(pos)
+            elif name == "pitch_joint":
+                self.joint[1] = math.degrees(pos)
+
+    def on_text(self, msg):
+        self.jobs.put(("text", msg.data))
+
     def on_say(self, msg):
         self.jobs.put(("say", msg.data))
 
@@ -277,6 +363,8 @@ class TalkNode(Node):
             try:
                 if kind == "talk":
                     self.talk(payload)
+                elif kind == "text":
+                    self.reply_to(payload)
                 else:
                     self.say(payload)
             except Exception as e:  # keep running after network / API errors
@@ -306,18 +394,84 @@ class TalkNode(Node):
             self.play("unknown")
             return
         self.heard_pub.publish(String(data=text))
-        messages = [{"role": "system", "content": self.args.system_prompt}]
+        self.reply_to(text)
+
+    def reply_to(self, text):
+        t0 = time.monotonic()
+        yaw, pitch = self.joint
+        system = self.args.system_prompt + f"\n今の首の角度: yaw {yaw:.0f}度, pitch {pitch:.0f}度"
+        messages = [{"role": "system", "content": system}]
         messages += self.history + [{"role": "user", "content": text}]
-        reply = chat(self.api_key, self.args.chat_model, messages)
-        t2 = time.monotonic()
-        self.get_logger().info(f"reply ({t2 - t1:.1f} s): {reply!r}")
+        tools = None if self.args.no_body else TOOLS
+        msg = chat(self.api_key, self.args.chat_model, messages, tools)
+        reply = (msg.get("content") or "").strip()
+        calls = msg.get("tool_calls") or []
+        if calls:
+            results = [self.run_tool(c) for c in calls]
+            if not reply:  # the model moved without words: ask once more for the words
+                messages.append({"role": "assistant", "content": msg.get("content"), "tool_calls": calls})
+                for c, r in zip(calls, results):
+                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": r})
+                reply = (chat(self.api_key, self.args.chat_model, messages).get("content") or "").strip()
+        self.get_logger().info(f"reply ({time.monotonic() - t0:.1f} s): {reply!r}")
         if not reply:
-            self.play("unknown")
+            if not calls:
+                self.play("unknown")
             return
         self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
         self.history = self.history[-2 * self.args.history :]
         self.reply_pub.publish(String(data=reply))
         self.say(reply)
+
+    # -- body --
+
+    def run_tool(self, call):
+        """Start a body action (gestures run in the background while StackChan speaks)."""
+        name = call["function"]["name"]
+        try:
+            args = json.loads(call["function"].get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        self.get_logger().info(f"tool: {name} {args}")
+        if name == "look":
+            yaw = args.get("yaw_deg", self.joint[0])
+            pitch = args.get("pitch_deg", self.joint[1])
+            yaw, pitch = self.move(yaw, pitch)
+            return f"yaw {yaw:.0f}度, pitch {pitch:.0f}度を向いた"
+        if name in ("nod", "shake_head"):
+            times = max(1, min(5, int(args.get("times") or 2)))
+            threading.Thread(target=self.gesture, args=(name, times), daemon=True).start()
+            return "ok"
+        if name == "set_expression":
+            expression = args.get("expression")
+            if expression not in EXPRESSIONS:
+                return f"unknown expression: {expression}"
+            self.expression_pub.publish(String(data=expression))
+            return "ok"
+        return f"unknown function: {name}"
+
+    def move(self, yaw, pitch):
+        yaw = max(-YAW_LIMIT, min(YAW_LIMIT, float(yaw)))
+        pitch = max(PITCH_MIN, min(PITCH_MAX, float(pitch)))
+        msg = JointState()
+        msg.name = ["yaw_joint", "pitch_joint"]
+        msg.position = [math.radians(yaw), math.radians(pitch)]
+        self.joint_pub.publish(msg)
+        return yaw, pitch
+
+    def gesture(self, name, times):
+        with self.gesture_lock:
+            yaw, pitch = self.joint
+            if name == "nod":  # down and up (the head cannot look below 0, so start at 20+)
+                high = max(pitch, 20.0)
+                poses = [(yaw, high)] if high != pitch else []
+                poses += [(yaw, high - 20.0), (yaw, high)] * times
+            else:  # left and right around the current yaw
+                center = max(-YAW_LIMIT + 30, min(YAW_LIMIT - 30, yaw))
+                poses = [(center + 30.0, pitch), (center - 30.0, pitch)] * times
+            for y, p in poses + [(yaw, pitch)]:
+                self.move(y, p)
+                time.sleep(self.args.gesture_step)
 
     def say(self, text):
         t0 = time.monotonic()
@@ -397,6 +551,10 @@ def main():
         "--resend-timeout", type=float, default=0.3, help="resend when no ack progress [s]"
     )
     parser.add_argument("--save-dir", default="", help="save recorded WAVs here (debug)")
+    parser.add_argument("--no-body", action="store_true", help="do not move the head or the face")
+    parser.add_argument(
+        "--gesture-step", type=float, default=STEP_SEC, help="wait between gesture poses [s]"
+    )
     args, ros_args = parser.parse_known_args()
 
     rclpy.init(args=[sys.argv[0]] + ros_args)
