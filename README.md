@@ -245,11 +245,11 @@ The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
 - If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
 ### Talk
-Talk with StackChan: touch the head, speak for 5 seconds, and StackChan answers with its voice. Turn it off with `ENABLE_TALK = false` in `config.h`.
+Talk with StackChan: touch the head, speak for up to 8 seconds, and StackChan answers with its voice. Turn it off with `ENABLE_TALK = false` in `config.h`.
 
 micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/tone`, [Speaker](#speaker)) is off while `ENABLE_TALK = true`.
 
-1. Touching the head sensor (front, middle or back) starts recording (`TALK_RECORD_MS`, 5 s by default, 16 kHz / 16 bit / mono). A red dot is shown on the face while recording.
+1. Touching the head sensor (front, middle or back) starts recording (`TALK_RECORD_MS`, 8 s by default, 16 kHz / 16 bit / mono). A red dot is shown on the face while recording.
 2. The recording is sent to the PC as a WAV file in 1 KB chunks on `/stackchan/mic/chunk`. "..." is shown on the face until the reply arrives.
 3. The PC node `tools/talk/stackchan_talk.py` turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat, 1-2 sentences) and reads it with VOICEVOX.
 4. The reply WAV comes back in chunks on `/stackchan/voice/chunk` and is played with lip sync.
