@@ -15,6 +15,7 @@
 #include "src/ros_utils.h"
 #include "src/speaker.h"
 #include "src/touch.h"
+#include "src/voice.h"
 #include "src/wifi_transport.h"
 
 rclc_executor_t executor;
@@ -35,6 +36,7 @@ void setup() {
   display_log_init(ENABLE_DISPLAY_LOG);
   display_log("StackChan micro-ROS booting");
   M5StackChan.Motion.goHome();
+  if (ENABLE_VOICE && init_voice(SPEAKER_VOLUME)) play_voice("boot");
   delay(1000);
 
   if (ENABLE_CAMERA) init_camera_hardware();  // logs the result
@@ -62,6 +64,7 @@ void setup() {
   if (ENABLE_MOTOR) num_handles += 1;    // joint_commands
   if (ENABLE_SPEAKER) num_handles += 1;  // tone
   if (ENABLE_FACE) num_handles += 2;     // face expression, mouth
+  if (ENABLE_VOICE) num_handles += 1;    // voice play
   if (num_handles > 0) {
     rcl_ret_t ret = rclc_executor_init(&executor, &support.context, num_handles, &allocator);
     if (!check(ret, "Executor init")) num_handles = 0;
@@ -73,11 +76,13 @@ void setup() {
   if (ENABLE_TOUCH) setup_touch(&node);
   if (ENABLE_IMU) setup_imu(&node);
   if (ENABLE_SPEAKER) setup_speaker(&node, &executor, SPEAKER_VOLUME);
+  if (ENABLE_VOICE) setup_voice(&node, &executor);
 
   display_log("ROS 2 ready! (node: stackchan_node)");
 
   // last: the face takes over the screen from the logs
   if (ENABLE_FACE) setup_face(&node, &executor);
+  if (ENABLE_VOICE) play_voice("ready");
 }
 
 void loop() {
@@ -97,5 +102,6 @@ void loop() {
   if (ENABLE_BATTERY) update_battery();
   if (ENABLE_TOUCH) update_touch();
   if (ENABLE_IMU) update_imu();
+  if (ENABLE_VOICE) update_voice();  // before update_face(): sets the mouth level
   if (ENABLE_FACE) update_face();
 }
