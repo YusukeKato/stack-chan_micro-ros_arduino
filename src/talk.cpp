@@ -7,6 +7,7 @@
 
 #include "display_log.h"
 #include "face.h"
+#include "motor.h"
 #include "ros_utils.h"
 #include "voice.h"
 
@@ -55,6 +56,8 @@ static float max_rms = 0.0f, min_rms = 1e9f;
 static bool touch_prev = false;
 static uint32_t last_touch_read_ms = 0;
 static uint32_t idle_since_ms = 0;
+// the servo motion triggers the touch sensor: ignore touches this long after a joint command
+static const uint32_t MOVE_IGNORE_MS = 1500;
 
 // sending
 static rcl_publisher_t mic_pub;
@@ -352,7 +355,12 @@ void update_talk() {
       bool touched = intensities[0] > 0 || intensities[1] > 0 || intensities[2] > 0;
       bool rising = touched && !touch_prev;
       touch_prev = touched;
-      if (rising && now - idle_since_ms > TOUCH_COOLDOWN_MS) start_listening();
+      // ignore touches while the head moves and shortly after (false touches from the servos)
+      uint32_t command_ms = motor_last_command_ms();
+      bool moving = command_ms != 0 && now - command_ms < MOVE_IGNORE_MS;
+      if (rising && now - idle_since_ms > TOUCH_COOLDOWN_MS && !moving) {
+        start_listening();
+      }
       break;
     }
     case LISTENING:

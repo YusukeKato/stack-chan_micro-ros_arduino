@@ -7,8 +7,9 @@
 #include "display_log.h"
 #include "ros_utils.h"
 
-// Joints: yaw (positive = left), pitch (positive = up). Angles in ROS are [rad].
-// M5StackChan uses [0.1 deg]: yaw -1280..1280, pitch 0..900.
+// Joints: yaw (positive = left, REP-103), pitch (positive = up). Angles in ROS are [rad].
+// M5StackChan uses [0.1 deg]: yaw -1280..1280 (positive = right, checked on the device, so the
+// sign is flipped), pitch 0..900.
 static const int JOINT_COUNT = 2;
 static const int YAW = 0;
 static const int PITCH = 1;
@@ -33,6 +34,10 @@ static char sub_name_data[JOINT_COUNT][NAME_CAPACITY];
 static double sub_position[JOINT_COUNT];
 static double sub_velocity[JOINT_COUNT];
 static double sub_effort[JOINT_COUNT];
+
+static uint32_t last_command_ms = 0;
+
+uint32_t motor_last_command_ms() { return last_command_ms; }
 
 static int rad_to_servo(double rad) { return (int)lround(rad * 1800.0 / PI); }
 static double servo_to_rad(int angle) { return angle * PI / 1800.0; }
@@ -79,6 +84,7 @@ static void joint_subscription_callback(const void *msgin) {
     }
   }
 
+  last_command_ms = millis();
   char cmd_text[JOINT_COUNT][16] = {"-", "-"};
   for (int j = 0; j < JOINT_COUNT; j++) {
     if (!has_target[j]) continue;
@@ -89,7 +95,7 @@ static void joint_subscription_callback(const void *msgin) {
     }
     snprintf(cmd_text[j], sizeof(cmd_text[j]), "%.2f", servo_to_rad(clamped));
     if (j == YAW) {
-      M5StackChan.Motion.moveYaw(clamped);
+      M5StackChan.Motion.moveYaw(-clamped);  // M5StackChan: positive = right
     } else {
       M5StackChan.Motion.movePitch(clamped);
     }
@@ -101,7 +107,7 @@ static void joint_subscription_callback(const void *msgin) {
 void update_motor() {
   static uint32_t last_ms = 0;
   if (!every_ms(&last_ms, 100)) return;
-  int current[JOINT_COUNT] = {M5StackChan.Motion.getCurrentYawAngle(),
+  int current[JOINT_COUNT] = {-M5StackChan.Motion.getCurrentYawAngle(),  // to positive = left
                               M5StackChan.Motion.getCurrentPitchAngle()};
   for (int j = 0; j < JOINT_COUNT; j++) pub_position[j] = servo_to_rad(current[j]);
   set_stamp(&pub_msg.header.stamp);
