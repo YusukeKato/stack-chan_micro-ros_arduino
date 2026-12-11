@@ -249,7 +249,7 @@ Talk with StackChan: touch the head, speak for up to 8 seconds, and StackChan an
 
 micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/tone`, [Speaker](#speaker)) is off while `ENABLE_TALK = true`.
 
-1. Touching the head sensor (front, middle or back) starts recording (16 kHz / 16 bit / mono). A red dot is shown on the face while recording. Recording stops 1 s after you stop speaking, or after `TALK_RECORD_MS` (8 s by default). When no speech is heard in the first 4 s, it is canceled and StackChan says `unknown`. The thresholds are at the top of `src/talk.cpp`; the log line `Talk: end of speech at ... (speech ... ms, block rms ...)` helps to tune them.
+1. Touching the head sensor (front, middle or back) starts recording (16 kHz / 16 bit / mono). A red dot is shown on the face while recording. Recording stops 1 s after you stop speaking, or after `TALK_RECORD_MS` (8 s by default). The first 0.5 s (the touch noise) is ignored and speech means 0.3 s of loud sound in a row. When no speech is heard in the first 4 s, it is canceled and StackChan says `unknown`. The thresholds are at the top of `src/talk.cpp`; the log line `Talk: end of speech at ... (speech ... ms, block rms ...)` helps to tune them.
 2. The recording is sent to the PC as a WAV file in 1 KB chunks on `/stackchan/mic/chunk`. "..." is shown on the face until the reply arrives.
 3. The PC node `tools/talk/stackchan_talk.py` turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat, 1-2 sentences) and reads it with VOICEVOX.
 4. The reply WAV comes back in chunks on `/stackchan/voice/chunk` and is played with lip sync.

@@ -48,6 +48,7 @@ static size_t rec_analyzed = 0;  // samples checked for speech / silence
 static uint32_t rec_start_ms = 0;
 static uint32_t speech_ms = 0;   // total speech so far
 static uint32_t silence_ms = 0;  // silence since the last speech block
+static int loud_run = 0;         // loud blocks in a row
 static float max_rms = 0.0f, min_rms = 1e9f;
 static bool touch_prev = false;
 static uint32_t last_touch_read_ms = 0;
@@ -166,6 +167,7 @@ static void start_listening() {
   rec_queued = 0;
   rec_analyzed = 0;
   speech_ms = silence_ms = 0;
+  loud_run = 0;
   max_rms = 0.0f;
   min_rms = 1e9f;
   memset(rec_buf + WAV_HEADER_BYTES, 0, rec_samples * 2);  // unwritten blocks read as silence
@@ -197,13 +199,17 @@ static void update_listening() {
     min_rms = min(min_rms, rms);
     rec_analyzed += MIC_BLOCK_SAMPLES;
     uint32_t block_ms = MIC_BLOCK_SAMPLES * 1000 / MIC_RATE;
-    if (rms > SPEECH_RMS) {
-      speech_ms += block_ms;
-      silence_ms = 0;
-    } else if (rms < SILENCE_RMS) {
-      silence_ms += block_ms;
-    }
     uint32_t at_ms = rec_analyzed * 1000 / MIC_RATE;
+    if (at_ms <= TOUCH_NOISE_MS) continue;
+    if (rms > SPEECH_RMS) {
+      // short noises (1-2 blocks) are not speech
+      if (++loud_run == SPEECH_RUN_BLOCKS) speech_ms += block_ms * SPEECH_RUN_BLOCKS;
+      if (loud_run > SPEECH_RUN_BLOCKS) speech_ms += block_ms;
+      silence_ms = 0;
+    } else {
+      loud_run = 0;
+      if (rms < SILENCE_RMS) silence_ms += block_ms;
+    }
     if (speech_ms >= MIN_SPEECH_MS && silence_ms >= SILENCE_END_MS) stop = true;
     if (speech_ms < MIN_SPEECH_MS && at_ms >= NO_SPEECH_MS) stop = cancel = true;
   }
