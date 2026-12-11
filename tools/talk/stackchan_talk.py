@@ -64,7 +64,7 @@ SYSTEM_PROMPT = (
 YAW_LIMIT = 120.0  # [deg] the servo allows 128
 PITCH_MIN, PITCH_MAX = 0.0, 90.0  # [deg]
 EXPRESSIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy"]
-STEP_SEC = 0.4  # wait between the poses of a gesture
+STEP_SEC = 0.55  # wait between the poses of a gesture (0.4 s: the servos turned back early)
 
 TOOLS = [
     {
@@ -75,8 +75,11 @@ TOOLS = [
                 "首を指定した角度に向ける。角度は度で、正面が yaw=0, pitch=0。"
                 f"yaw は左が正、右が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
                 f"pitch は上が正({PITCH_MIN:.0f}〜{PITCH_MAX:.0f}、正面より下は向けない)。"
-                "省略した軸は今の角度のまま。「もう少し右」のような相対的な指示は、"
-                "今の角度(システムメッセージに書いてある)から計算する。"
+                "省略した軸は今の角度のまま。"
+                "目安: 正面は yaw=0 と pitch=0 の両方を指定する。右は yaw=-40、左は yaw=40、"
+                "上は pitch=30、右上は yaw=-40 pitch=30、左上は yaw=40 pitch=30。"
+                "「少し」「もう少し」は今の角度から10〜15度、「もっと」「思いきり」は30度以上動かす。"
+                "相対的な指示は今の角度(システムメッセージに書いてある)から計算する。"
             ),
             "parameters": {
                 "type": "object",

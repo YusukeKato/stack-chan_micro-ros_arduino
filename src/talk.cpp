@@ -55,6 +55,9 @@ static float max_rms = 0.0f, min_rms = 1e9f;
 static bool touch_prev = false;
 static uint32_t last_touch_read_ms = 0;
 static uint32_t idle_since_ms = 0;
+static int last_yaw = 0, last_pitch = 0;  // [0.1 deg], to detect head motion
+static uint32_t last_move_ms = 0;
+static const uint32_t MOVE_IGNORE_MS = 1000;  // the servo motion triggers the touch sensor
 
 // sending
 static rcl_publisher_t mic_pub;
@@ -352,7 +355,16 @@ void update_talk() {
       bool touched = intensities[0] > 0 || intensities[1] > 0 || intensities[2] > 0;
       bool rising = touched && !touch_prev;
       touch_prev = touched;
-      if (rising && now - idle_since_ms > TOUCH_COOLDOWN_MS) start_listening();
+      // ignore touches while the head moves and shortly after (false touches from the servos)
+      int yaw = M5StackChan.Motion.getCurrentYawAngle();
+      int pitch = M5StackChan.Motion.getCurrentPitchAngle();
+      if (abs(yaw - last_yaw) > 5 || abs(pitch - last_pitch) > 5) last_move_ms = now;
+      last_yaw = yaw;
+      last_pitch = pitch;
+      if (rising && now - idle_since_ms > TOUCH_COOLDOWN_MS &&
+          now - last_move_ms > MOVE_IGNORE_MS) {
+        start_listening();
+      }
       break;
     }
     case LISTENING:
