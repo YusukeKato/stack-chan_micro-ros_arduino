@@ -9,15 +9,20 @@
 //   /stackchan/mic/chunk   (std_msgs/UInt8MultiArray, publish)  : recorded WAV, split
 //   /stackchan/voice/chunk (std_msgs/UInt8MultiArray, subscribe): WAV to play, split
 //   /stackchan/voice/ack   (std_msgs/Int32MultiArray, publish)  : reception progress
-//                            [reply id, first missing chunk, received chunks, number of chunks]
+//                            [reply id, first missing chunk, received chunks, number of chunks,
+//                             bitmap: bit i = chunk (first missing + 1 + i) received]
 //   /stackchan/talk/state  (std_msgs/String, publish)           : idle, listening, sending,
 //                                                                 thinking, receiving, speaking
-// A chunk is a 6 byte header + up to TALK_CHUNK_BYTES of the WAV file. Header (little endian,
-// uint16 each): utterance id, chunk index (0-based), number of chunks.
+// A chunk is a 6 byte header + a piece of the WAV file. Header (little endian, uint16 each):
+// utterance id, chunk index (0-based), number of chunks.
+// mic/chunk is reliable with TALK_CHUNK_BYTES per chunk. voice/chunk is best effort with
+// TALK_VOICE_CHUNK_BYTES (one UDP packet: reliable chunks piled up in the agent's queue and
+// arrived late); lost chunks are resent by the PC according to voice/ack.
 // The PC side is tools/talk/stackchan_talk.py (speech recognition, reply, VOICEVOX).
 
 static const size_t TALK_HEADER_BYTES = 6;
 static const size_t TALK_CHUNK_BYTES = 1000;
+static const size_t TALK_VOICE_CHUNK_BYTES = 400;
 
 // Create the publishers and the subscriber (1 executor handle). Uses the speaker and the mic
 // (they share I2S: the speaker is stopped while recording).

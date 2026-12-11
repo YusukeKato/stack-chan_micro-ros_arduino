@@ -20,7 +20,7 @@ Node: `stackchan_node`
 | `/stackchan/face/mouth` | `std_msgs/msg/Float32` | subscribe | - | best effort |
 | `/stackchan/voice/play` | `std_msgs/msg/String` | subscribe | - | reliable |
 | `/stackchan/mic/chunk` | `std_msgs/msg/UInt8MultiArray` | publish | on touch | reliable |
-| `/stackchan/voice/chunk` | `std_msgs/msg/UInt8MultiArray` | subscribe | - | reliable |
+| `/stackchan/voice/chunk` | `std_msgs/msg/UInt8MultiArray` | subscribe | - | best effort |
 | `/stackchan/voice/ack` | `std_msgs/msg/Int32MultiArray` | publish | while receiving | best effort |
 | `/stackchan/talk/state` | `std_msgs/msg/String` | publish | on change | reliable |
 
@@ -254,7 +254,7 @@ micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/to
 3. The PC node `tools/talk/stackchan_talk.py` turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat, 1-2 sentences) and reads it with VOICEVOX.
 4. The reply WAV comes back in chunks on `/stackchan/voice/chunk` and is played with lip sync.
 
-A chunk (`data` of `UInt8MultiArray`) is a 6 byte header (utterance id, chunk index from 0, number of chunks; uint16 little endian each) followed by up to 1000 bytes of the WAV file. Chunks sent too fast are lost on the way to StackChan, so StackChan reports its progress on `/stackchan/voice/ack` (`[reply id, first missing chunk, received chunks, number of chunks]`). The PC node sends at most `--window` chunks ahead of it and resends from the first missing chunk when the acks stop.
+A chunk (`data` of `UInt8MultiArray`) is a 6 byte header (utterance id, chunk index from 0, number of chunks; uint16 little endian each) followed by a piece of the WAV file: 1000 bytes on `/stackchan/mic/chunk` (reliable), 400 bytes on `/stackchan/voice/chunk` (best effort, one UDP packet). Reply chunks can be lost on the way, so StackChan reports its progress on `/stackchan/voice/ack` (`[reply id, first missing chunk, received chunks, number of chunks, bitmap]`; bit i of the bitmap = chunk "first missing + 1 + i" received). The PC node sends a window of `--window` chunks from the first missing one and resends only the missing chunks. (Reliable chunks were tried first: they piled up in the micro-ROS Agent's queue and arrived late.)
 `/stackchan/talk/state` is one of `idle`, `listening`, `sending`, `thinking`, `receiving`, `speaking`.
 Any WAV (16 kHz / 16 bit / mono, up to 1 MB) sent on `/stackchan/voice/chunk` is played, so other nodes can make StackChan speak too.
 
@@ -279,9 +279,9 @@ python3 tools/talk/stackchan_talk.py
 | `--history` | `5` | turns remembered for the next reply |
 | `--speaker` | `8` | VOICEVOX style id (8: 春日部つむぎ) |
 | `--speed` | `1.0` | VOICEVOX speed |
-| `--window` | `8` | chunks sent ahead of StackChan's ack |
-| `--chunk-interval` | `0.005` | wait between chunks sent to StackChan [s] |
-| `--resend-timeout` | `0.3` | resend when the acks stop for this long [s] |
+| `--window` | `16` | chunks sent ahead of StackChan's ack |
+| `--chunk-interval` | `0.01` | wait between chunks sent to StackChan [s] |
+| `--resend-timeout` | `0.3` | resend a chunk still missing after this long [s] |
 | `--save-dir` | (none) | save the recorded WAVs (to check the mic) |
 
 The node also reads any text aloud without OpenAI, and publishes what it heard and replied:

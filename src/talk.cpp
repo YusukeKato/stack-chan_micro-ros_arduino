@@ -20,7 +20,8 @@ static const uint32_t RECEIVE_TIMEOUT_MS = 5000;    // give up when no chunk arr
 static const uint32_t CHUNK_RETRY_MS = 2000;        // retry an unconfirmed chunk this long
 static const size_t MAX_REPLY_BYTES = 1 << 20;      // 1 MB (about 30 s at 16 kHz)
 static const size_t WAV_HEADER_BYTES = 44;
-static const size_t SUB_DEPTH = 100;  // agent-side queue of the voice chunk subscription
+static const uint32_t ACK_PERIOD_MS = 100;    // ack also periodically while receiving
+static const uint8_t MIC_MAGNIFICATION = 32;  // M5Unified default for CoreS3 is 2 (too quiet)
 
 enum TalkState { IDLE, LISTENING, SENDING, THINKING, RECEIVING, SPEAKING };
 static const char *STATE_NAMES[] = {"idle",     "listening", "sending",
@@ -51,7 +52,7 @@ static int send_failures = 0;        // publishes not confirmed (for the log)
 // receiving
 static rcl_subscription_t voice_sub;
 static std_msgs__msg__UInt8MultiArray voice_msg;
-static uint8_t voice_data[TALK_HEADER_BYTES + TALK_CHUNK_BYTES];
+static uint8_t voice_data[TALK_HEADER_BYTES + TALK_VOICE_CHUNK_BYTES];
 static uint8_t *rx_buf = nullptr;    // WAV being received (PSRAM)
 static uint8_t *rx_flags = nullptr;  // 1 per received chunk
 static uint16_t rx_id = 0;
@@ -64,12 +65,13 @@ static uint16_t rx_acked = 0;  // rx_got when the last ack was sent
 static size_t rx_size = 0;
 static uint32_t rx_start_ms = 0;
 static uint32_t rx_last_ms = 0;
+static uint32_t rx_ack_ms = 0;
 
-// ack: [reply id, first missing chunk, received chunks, number of chunks] (best effort)
+// ack (best effort): [reply id, first missing chunk, received chunks, number of chunks, bitmap]
 static const uint16_t ACK_EVERY = 4;  // chunks
 static rcl_publisher_t ack_pub;
 static std_msgs__msg__Int32MultiArray ack_msg;
-static int32_t ack_data[4];
+static int32_t ack_data[5];
 
 static rcl_publisher_t state_pub;
 static std_msgs__msg__String state_msg;
@@ -118,13 +120,20 @@ static void free_rx() {
   rx_acked = 0;
 }
 
-// Tell the PC how far the reply has arrived: it sends the next chunks (window) or resends.
+// Tell the PC how far the reply has arrived: it sends the next chunks (window) and resends
+// only the missing ones (bitmap of the 32 chunks after the first missing one).
 static void send_ack(uint16_t id, uint16_t next, uint16_t got, uint16_t count) {
+  uint32_t bits = 0;
+  for (int i = 0; i < 32 && rx_flags != nullptr && next + 1 + i < rx_count; i++) {
+    if (rx_flags[next + 1 + i]) bits |= 1u << i;
+  }
   ack_data[0] = id;
   ack_data[1] = next;
   ack_data[2] = got;
   ack_data[3] = count;
+  ack_data[4] = (int32_t)bits;
   publish(&ack_pub, &ack_msg);
+  rx_ack_ms = millis();
 }
 
 // ---- recording ----
@@ -203,8 +212,8 @@ static void voice_callback(const void *msgin) {
   const uint8_t *d = msg->data.data;
   uint16_t id = get_le16(d), index = get_le16(d + 2), count = get_le16(d + 4);
   size_t len = msg->data.size - TALK_HEADER_BYTES;
-  if (count == 0 || index >= count || (size_t)count * TALK_CHUNK_BYTES > MAX_REPLY_BYTES ||
-      (index < count - 1 && len != TALK_CHUNK_BYTES)) {
+  if (count == 0 || index >= count || (size_t)count * TALK_VOICE_CHUNK_BYTES > MAX_REPLY_BYTES ||
+      len > TALK_VOICE_CHUNK_BYTES || (index < count - 1 && len != TALK_VOICE_CHUNK_BYTES)) {
     display_log("[WARN] Talk: bad chunk %u/%u (%u B)", (unsigned)index, (unsigned)count,
                 (unsigned)len);
     return;
@@ -217,9 +226,11 @@ static void voice_callback(const void *msgin) {
     send_ack(id, count, count, count);
     return;
   }
-  if (rx_buf == nullptr || id != rx_id || count != rx_count) {  // new reply
+  if (rx_buf == nullptr || id != rx_id || count != rx_count) {
+    // a new reply starts only with its first chunk: drop leftovers of an older one
+    if (index != 0) return;
     free_rx();
-    rx_buf = (uint8_t *)ps_malloc((size_t)count * TALK_CHUNK_BYTES);
+    rx_buf = (uint8_t *)ps_malloc((size_t)count * TALK_VOICE_CHUNK_BYTES);
     rx_flags = (uint8_t *)calloc(count, 1);
     if (rx_buf == nullptr || rx_flags == nullptr) {
       display_log("[WARN] Talk: no memory for a reply of %u chunks", (unsigned)count);
@@ -228,7 +239,7 @@ static void voice_callback(const void *msgin) {
     }
     rx_id = id;
     rx_count = count;
-    rx_size = (size_t)count * TALK_CHUNK_BYTES;
+    rx_size = (size_t)count * TALK_VOICE_CHUNK_BYTES;
     rx_start_ms = millis();
     set_state(RECEIVING);
   }
@@ -236,8 +247,8 @@ static void voice_callback(const void *msgin) {
   if (!rx_flags[index]) {
     rx_flags[index] = 1;
     rx_got++;
-    memcpy(rx_buf + (size_t)index * TALK_CHUNK_BYTES, d + TALK_HEADER_BYTES, len);
-    if (index == count - 1) rx_size = (size_t)index * TALK_CHUNK_BYTES + len;
+    memcpy(rx_buf + (size_t)index * TALK_VOICE_CHUNK_BYTES, d + TALK_HEADER_BYTES, len);
+    if (index == count - 1) rx_size = (size_t)index * TALK_VOICE_CHUNK_BYTES + len;
     while (rx_next < rx_count && rx_flags[rx_next]) rx_next++;
   }
   // ack every few chunks, on a gap or a duplicate (the PC is resending), and at the end
@@ -294,6 +305,7 @@ void update_talk() {
       }
       break;
     case RECEIVING:
+      if (now - rx_ack_ms > ACK_PERIOD_MS) send_ack(rx_id, rx_next, rx_got, rx_count);
       if (now - rx_last_ms > RECEIVE_TIMEOUT_MS) {
         display_log("[WARN] Talk: reply #%u incomplete (%u / %u chunks)", (unsigned)rx_id,
                     (unsigned)rx_got, (unsigned)rx_count);
@@ -311,6 +323,9 @@ void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms,
   speaker_volume = volume;
   M5.Speaker.setVolume(volume);
   rec_samples = (size_t)record_ms * MIC_RATE / 1000;
+  auto mic_cfg = M5.Mic.config();
+  mic_cfg.magnification = MIC_MAGNIFICATION;
+  M5.Mic.config(mic_cfg);
   rec_buf = (uint8_t *)ps_malloc(WAV_HEADER_BYTES + rec_samples * 2);
   if (rec_buf == nullptr) {
     display_log("[ERROR] Talk: no memory for %lu ms of recording", (unsigned long)record_ms);
@@ -343,15 +358,14 @@ void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms,
   ack_msg.layout.dim.size = 0;
   ack_msg.layout.dim.capacity = 0;
   ack_msg.data.data = ack_data;
-  ack_msg.data.size = 4;
-  ack_msg.data.capacity = 4;
+  ack_msg.data.size = 5;
+  ack_msg.data.capacity = 5;
 
-  // reliable with a deeper queue on the agent side, so that chunks sent in a burst are kept
-  rmw_qos_profile_t qos = rmw_qos_profile_default;
-  qos.depth = SUB_DEPTH;
-  ret = rclc_subscription_init(&voice_sub, node,
-                               ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt8MultiArray),
-                               "stackchan/voice/chunk", &qos);
+  // best effort: one chunk per UDP packet, no queue in the agent; lost chunks are resent by the
+  // PC (selective, from voice/ack)
+  ret = rclc_subscription_init_best_effort(
+      &voice_sub, node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt8MultiArray),
+      "stackchan/voice/chunk");
   if (!check(ret, "Talk voice subscriber")) return;
   voice_msg.layout.dim.data = nullptr;
   voice_msg.layout.dim.size = 0;
