@@ -19,11 +19,15 @@ Node: `stackchan_node`
 | `/stackchan/face/expression` | `std_msgs/msg/String` | subscribe | - | reliable |
 | `/stackchan/face/mouth` | `std_msgs/msg/Float32` | subscribe | - | best effort |
 | `/stackchan/voice/play` | `std_msgs/msg/String` | subscribe | - | reliable |
+| `/stackchan/mic/chunk` | `std_msgs/msg/UInt8MultiArray` | publish | on touch | reliable |
+| `/stackchan/voice/chunk` | `std_msgs/msg/UInt8MultiArray` | subscribe | - | best effort |
+| `/stackchan/voice/ack` | `std_msgs/msg/Int32MultiArray` | publish | while receiving | best effort |
+| `/stackchan/talk/state` | `std_msgs/msg/String` | publish | on change | reliable |
 
 Sensor topics are best effort so that publishing never waits for delivery. To subscribe from your own node, use a best effort QoS (e.g. `rclpy.qos.qos_profile_sensor_data`); a reliable subscriber receives nothing. `ros2 topic echo` / `hz` adapt automatically.
 The camera stays reliable because a frame is larger than one UDP packet (best effort cannot split it).
 
-Each feature can be turned on/off in `config.h`.
+Each feature can be turned on/off in `config.h`. The camera and the talk are off by default (`ENABLE_CAMERA`, `ENABLE_TALK`); the talk needs an OpenAI API key.
 
 ## Development Environment
 Verified on the following versions.
@@ -133,7 +137,7 @@ ros2 topic echo /stackchan/joint_states
 ```
 
 ### Camera
-JPEG, 160 x 120, 5 Hz. Settings are at the top of `src/camera.cpp`.
+Off by default: turn it on with `ENABLE_CAMERA = true` in `config.h`. JPEG, 160 x 120, 5 Hz. Settings are at the top of `src/camera.cpp`.
 A frame must fit in one micro-ROS message (about 2 KB), and frames near that limit broke the micro-ROS Agent. The JPEG quality is adjusted per frame (5-30) to keep frames below 1700 bytes. The Camera line on the screen shows the size and quality.
 
 ```sh
@@ -175,7 +179,7 @@ ros2 topic echo /stackchan/imu
 ```
 
 ### Speaker
-Play a tone with `[frequency Hz, duration ms]` (non-blocking). The volume is set by `SPEAKER_VOLUME` in `config.h`.
+Play a tone with `[frequency Hz, duration ms]` (non-blocking). Off while `ENABLE_TALK = true` (see [Talk](#talk)). The volume is set by `SPEAKER_VOLUME` in `config.h`.
 Range: 0-20000 Hz, 0-10000 ms (out of range is ignored with `[WARN]`). Frequency `0` stops the sound.
 
 ```sh
@@ -240,6 +244,37 @@ The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
 - The license of this repository (MIT) does not apply to the voice clips.
 - If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
+### Talk
+Touch the head and speak (up to 8 s); StackChan answers with its voice. Off by default: set `ENABLE_TALK = true` in `config.h`. While it is on, the tone topic (`/stackchan/tone`) is off (micro-ROS allows only 5 subscriptions).
+
+1. Recording starts on a touch (red dot on the face) and stops 1 s after you stop speaking. With no speech in 4 s, it is canceled (`unknown` is played).
+2. The recording goes to the PC node, which makes a short reply with the OpenAI API and reads it with VOICEVOX ("..." on the face while waiting).
+3. StackChan plays the reply with lip sync.
+
+The chunk format and the protocol are described in `src/talk.h`.
+
+PC node (needs an [OpenAI API key](https://platform.openai.com/api-keys), billed separately from ChatGPT):
+
+```sh
+docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
+```
+
+```sh
+source /opt/ros/jazzy/setup.bash
+export OPENAI_API_KEY=sk-...
+python3 tools/talk/stackchan_talk.py
+```
+
+Main options: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
+
+Read any text aloud (no OpenAI needed):
+
+```sh
+ros2 topic pub --once /stackchan/talk/say std_msgs/msg/String "{data: こんにちは}"
+```
+
+The replies use VOICEVOX:春日部つむぎ (see [Voice clip license](#voice-clip-license)).
+
 ## License
 The source code is under the [MIT License](LICENSE). The voice clips in `data/voice/` are not: see [Voice clip license](#voice-clip-license).
 
@@ -250,6 +285,7 @@ config.h.example                  # copy to config.h
 partitions.csv                    # flash layout (apps + LittleFS data)
 data/voice/                       # voice clips (written with tools/voice/upload_voice.sh)
 tools/voice/                      # generate_voice.py (VOICEVOX), upload_voice.sh
+tools/talk/                       # stackchan_talk.py (PC side of the conversation)
 src/
   motor.h/.cpp        # joint_states, joint_commands
   camera.h/.cpp       # camera/image/compressed
@@ -259,6 +295,7 @@ src/
   speaker.h/.cpp      # tone
   face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
   voice.h/.cpp        # voice/play (WAV clips in LittleFS, lip sync)
+  talk.h/.cpp         # mic/chunk, voice/chunk, talk/state (conversation)
   display_log.h/.cpp  # logs to Serial and the screen
   ros_utils.h/.cpp    # stamp, string, publish and check helpers
   wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent

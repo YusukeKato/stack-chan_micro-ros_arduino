@@ -11,12 +11,16 @@ const size_t agent_port = 8888;
 
 // topic on/off
 const bool ENABLE_MOTOR = true;
-const bool ENABLE_CAMERA = true;
+const bool ENABLE_CAMERA = false;
 const bool ENABLE_BATTERY = true;
 const bool ENABLE_TOUCH = true;
 const bool ENABLE_IMU = true;
 const bool ENABLE_SPEAKER = true;
 const bool ENABLE_VOICE = true;  // voice clips in LittleFS (tools/voice/upload_voice.sh)
+// conversation with the PC (tools/talk/stackchan_talk.py): touch the head to talk.
+// micro-ROS allows only 5 subscriptions, so the tone topic (ENABLE_SPEAKER) is off while this is on.
+const bool ENABLE_TALK = false;  // needs an OpenAI API key on the PC
+const uint32_t TALK_RECORD_MS = 8000;  // recording length after a touch
 
 // speaker volume (0-255, tone and voice)
 const uint8_t SPEAKER_VOLUME = 128;

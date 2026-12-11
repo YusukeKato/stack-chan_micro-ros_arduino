@@ -19,4 +19,12 @@ void update_face();
 // The mouth closes when no level is set for 300 ms. Used for lip sync of voice clips.
 void face_set_mouth(float level);
 
+// Small mark drawn over the face to show what the robot is doing (used by the conversation).
+enum FaceMark {
+  FACE_MARK_NONE,
+  FACE_MARK_LISTENING,  // red dot at the upper left (recording)
+  FACE_MARK_THINKING,   // animated "..." at the upper right (waiting for the reply)
+};
+void face_set_mark(FaceMark mark);
+
 #endif  // STACKCHAN_FACE_H

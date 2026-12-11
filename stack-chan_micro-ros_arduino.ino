@@ -14,6 +14,7 @@
 #include "src/motor.h"
 #include "src/ros_utils.h"
 #include "src/speaker.h"
+#include "src/talk.h"
 #include "src/touch.h"
 #include "src/voice.h"
 #include "src/wifi_transport.h"
@@ -59,12 +60,17 @@ void setup() {
   rmw_uros_sync_session(1000);  // time sync
   rclc_node_init_default(&node, "stackchan_node", "", &support);
 
+  // micro_ros_arduino allows only 5 subscriptions: the conversation takes the one of the tone
+  bool enable_speaker = ENABLE_SPEAKER && !ENABLE_TALK;
+  if (ENABLE_SPEAKER && ENABLE_TALK) display_log("[WARN] Speaker: tone is off (ENABLE_TALK)");
+
   // executor only handles subscriptions; publishers are driven by update_*() in loop()
   // (rcl timers are not used: micro-ROS has only 4 guard conditions, one per timer)
   if (ENABLE_MOTOR) num_handles += 1;    // joint_commands
-  if (ENABLE_SPEAKER) num_handles += 1;  // tone
+  if (enable_speaker) num_handles += 1;  // tone
   if (ENABLE_FACE) num_handles += 2;     // face expression, mouth
   if (ENABLE_VOICE) num_handles += 1;    // voice play
+  if (ENABLE_TALK) num_handles += 1;     // voice chunk
   if (num_handles > 0) {
     rcl_ret_t ret = rclc_executor_init(&executor, &support.context, num_handles, &allocator);
     if (!check(ret, "Executor init")) num_handles = 0;
@@ -75,8 +81,9 @@ void setup() {
   if (ENABLE_BATTERY) setup_battery(&node);
   if (ENABLE_TOUCH) setup_touch(&node);
   if (ENABLE_IMU) setup_imu(&node);
-  if (ENABLE_SPEAKER) setup_speaker(&node, &executor, SPEAKER_VOLUME);
+  if (enable_speaker) setup_speaker(&node, &executor, SPEAKER_VOLUME);
   if (ENABLE_VOICE) setup_voice(&node, &executor);
+  if (ENABLE_TALK) setup_talk(&node, &executor, TALK_RECORD_MS, SPEAKER_VOLUME);
 
   display_log("ROS 2 ready! (node: stackchan_node)");
 
@@ -90,18 +97,25 @@ void loop() {
   if (num_handles > 0) {
     // timeout 0: with any non-zero timeout, the micro-XRCE session loop ran until the next
     // second boundary (about 1 s per call), so every topic dropped to 1 Hz
-    rcl_ret_t ret = rclc_executor_spin_some(&executor, 0);
-    if (ret != RCL_RET_OK && ret != RCL_RET_TIMEOUT) {
-      static uint32_t last_error_ms = 0;
-      if (every_ms(&last_error_ms, 1000)) display_log("[ERROR] Executor spin failed: %d", (int)ret);
+    // while a reply is arriving, read more often: one spin reads at most one UDP packet
+    int spins = (ENABLE_TALK && talk_expects_data()) ? 8 : 1;
+    for (int i = 0; i < spins; i++) {
+      rcl_ret_t ret = rclc_executor_spin_some(&executor, 0);
+      if (ret != RCL_RET_OK && ret != RCL_RET_TIMEOUT) {
+        static uint32_t last_error_ms = 0;
+        if (every_ms(&last_error_ms, 1000))
+          display_log("[ERROR] Executor spin failed: %d", (int)ret);
+        break;
+      }
     }
   }
   delay(1);
   if (ENABLE_MOTOR) update_motor();
-  if (ENABLE_CAMERA) update_camera();
+  if (ENABLE_CAMERA && !(ENABLE_TALK && talk_busy())) update_camera();
   if (ENABLE_BATTERY) update_battery();
   if (ENABLE_TOUCH) update_touch();
   if (ENABLE_IMU) update_imu();
-  if (ENABLE_VOICE) update_voice();  // before update_face(): sets the mouth level
+  if (ENABLE_TALK) update_talk();
+  if (ENABLE_VOICE || ENABLE_TALK) update_voice();  // before update_face(): sets the mouth level
   if (ENABLE_FACE) update_face();
 }

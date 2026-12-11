@@ -121,25 +121,35 @@ bool play_voice(const char *name) {
     display_log("[WARN] Voice: %s size %u B is out of range", path, (unsigned)size);
     return false;
   }
-  release_clip();
-  clip = (uint8_t *)ps_malloc(size);
-  if (clip == nullptr) {
+  uint8_t *data = (uint8_t *)ps_malloc(size);
+  if (data == nullptr) {
     display_log("[WARN] Voice: no memory for %s (%u B)", path, (unsigned)size);
     return false;
   }
-  clip_size = f.read(clip, size);
+  size_t read = f.read(data, size);
   f.close();
+  return play_voice_data(data, read, name);
+}
+
+bool play_voice_data(uint8_t *data, size_t size, const char *label) {
+  release_clip();
+  clip = data;
+  clip_size = size;
   find_pcm();
   if (!M5.Speaker.playWav(clip, clip_size, 1, VOICE_CHANNEL, true)) {
-    display_log("[WARN] Voice: cannot play %s (not a supported WAV?)", path);
+    display_log("[WARN] Voice: cannot play %s (not a supported WAV?)", label);
     release_clip();
     return false;
   }
   play_start_ms = millis();
   lip_sync = pcm != nullptr;
-  display_log("Voice: %s", name);
+  display_log("Voice: %s", label);
   return true;
 }
+
+bool voice_is_playing() { return clip != nullptr; }
+
+void stop_voice() { release_clip(); }
 
 void update_voice() {
   if (clip == nullptr) return;

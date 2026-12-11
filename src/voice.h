@@ -17,6 +17,17 @@ bool init_voice(uint8_t volume);
 // Play /voice/<name>.wav (non-blocking). Returns false if not found.
 bool play_voice(const char *name);
 
+// Play a WAV that is already in memory (non-blocking), e.g. a reply received from the PC.
+// Takes ownership of data (allocated with malloc / ps_malloc; freed when done or on failure).
+// label is only for the log. Works without LittleFS. Returns false if it cannot be played.
+bool play_voice_data(uint8_t *data, size_t size, const char *label);
+
+// True while a clip is playing.
+bool voice_is_playing();
+
+// Stop the current clip (if any).
+void stop_voice();
+
 // Add the play subscriber to the executor (1 handle).
 void setup_voice(rcl_node_t *node, rclc_executor_t *executor);
 
