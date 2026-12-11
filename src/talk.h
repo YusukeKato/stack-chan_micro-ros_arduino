@@ -8,6 +8,8 @@
 // Conversation: record the voice when the head is touched and exchange WAV files with the PC.
 //   /stackchan/mic/chunk   (std_msgs/UInt8MultiArray, publish)  : recorded WAV, split
 //   /stackchan/voice/chunk (std_msgs/UInt8MultiArray, subscribe): WAV to play, split
+//   /stackchan/voice/ack   (std_msgs/Int32MultiArray, publish)  : reception progress
+//                            [reply id, first missing chunk, received chunks, number of chunks]
 //   /stackchan/talk/state  (std_msgs/String, publish)           : idle, listening, sending,
 //                                                                 thinking, receiving, speaking
 // A chunk is a 6 byte header + up to TALK_CHUNK_BYTES of the WAV file. Header (little endian,
@@ -24,5 +26,8 @@ void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms,
 
 // Call every loop(): touch detection, recording, sending, timeouts and the face mark.
 void update_talk();
+
+// True while a reply is expected or arriving: spin the executor more often then.
+bool talk_expects_data();
 
 #endif  // STACKCHAN_TALK_H

@@ -97,10 +97,16 @@ void loop() {
   if (num_handles > 0) {
     // timeout 0: with any non-zero timeout, the micro-XRCE session loop ran until the next
     // second boundary (about 1 s per call), so every topic dropped to 1 Hz
-    rcl_ret_t ret = rclc_executor_spin_some(&executor, 0);
-    if (ret != RCL_RET_OK && ret != RCL_RET_TIMEOUT) {
-      static uint32_t last_error_ms = 0;
-      if (every_ms(&last_error_ms, 1000)) display_log("[ERROR] Executor spin failed: %d", (int)ret);
+    // while a reply is arriving, read more often: one spin reads at most one UDP packet
+    int spins = (ENABLE_TALK && talk_expects_data()) ? 8 : 1;
+    for (int i = 0; i < spins; i++) {
+      rcl_ret_t ret = rclc_executor_spin_some(&executor, 0);
+      if (ret != RCL_RET_OK && ret != RCL_RET_TIMEOUT) {
+        static uint32_t last_error_ms = 0;
+        if (every_ms(&last_error_ms, 1000))
+          display_log("[ERROR] Executor spin failed: %d", (int)ret);
+        break;
+      }
     }
   }
   delay(1);

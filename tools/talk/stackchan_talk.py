@@ -8,6 +8,7 @@ reads it with VOICEVOX and sends the WAV back to StackChan.
 Topics (chunk = 6 byte header + WAV bytes, see src/talk.h):
   /stackchan/mic/chunk   (std_msgs/UInt8MultiArray, subscribe): recorded voice
   /stackchan/voice/chunk (std_msgs/UInt8MultiArray, publish)  : voice to play
+  /stackchan/voice/ack   (std_msgs/Int32MultiArray, subscribe): StackChan's reception progress
   /stackchan/talk/say    (std_msgs/String, subscribe): read this text aloud (no OpenAI needed)
   /stackchan/talk/heard  (std_msgs/String, publish)  : recognized text
   /stackchan/talk/reply  (std_msgs/String, publish)  : reply text
@@ -24,6 +25,7 @@ import io
 import json
 import os
 import queue
+import random
 import struct
 import sys
 import threading
@@ -37,7 +39,7 @@ import wave
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import String, UInt8MultiArray
+from std_msgs.msg import Int32MultiArray, String, UInt8MultiArray
 
 HEADER = struct.Struct("<HHH")  # utterance id, chunk index, number of chunks
 CHUNK_BYTES = 1000  # WAV bytes per chunk (TALK_CHUNK_BYTES in src/talk.h)
@@ -190,8 +192,10 @@ class TalkNode(Node):
             self.get_logger().warn("OPENAI_API_KEY is not set: only /stackchan/talk/say works")
         self.history = []  # [{"role": ..., "content": ...}], last args.history turns
         self.assemblers = {}
-        self.reply_id = 0
+        self.reply_id = random.randrange(65536)  # differs from the last run
         self.jobs = queue.Queue()
+        self.ack = (-1, 0, 0)  # (reply id, first missing chunk, received chunks)
+        self.ack_event = threading.Event()
 
         # deep queues: a whole utterance (about 160 chunks) is sent / received in a burst
         qos = QoSProfile(
@@ -199,6 +203,12 @@ class TalkNode(Node):
         )
         self.chunk_pub = self.create_publisher(UInt8MultiArray, "/stackchan/voice/chunk", qos)
         self.create_subscription(UInt8MultiArray, "/stackchan/mic/chunk", self.on_mic_chunk, qos)
+        self.create_subscription(
+            Int32MultiArray,
+            "/stackchan/voice/ack",
+            self.on_ack,
+            QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, depth=50),
+        )
         self.create_subscription(String, "/stackchan/talk/say", self.on_say, 10)
         self.play_pub = self.create_publisher(String, "/stackchan/voice/play", 10)
         self.heard_pub = self.create_publisher(String, "/stackchan/talk/heard", 10)
@@ -244,6 +254,11 @@ class TalkNode(Node):
                 )
                 del self.assemblers[uid]
                 self.play("unknown")
+
+    def on_ack(self, msg):
+        if len(msg.data) >= 3:
+            self.ack = (msg.data[0], msg.data[1], msg.data[2])
+            self.ack_event.set()
 
     def on_say(self, msg):
         self.jobs.put(("say", msg.data))
@@ -309,15 +324,41 @@ class TalkNode(Node):
         self.send(wav_bytes)
 
     def send(self, wav_bytes):
+        """Send with a sliding window: at most --window chunks ahead of what StackChan has
+        acknowledged; resend from the first missing chunk when the acks stop."""
         self.reply_id = (self.reply_id + 1) % 65536
-        t0 = time.monotonic()
-        n = 0
-        for chunk in split_chunks(self.reply_id, wav_bytes):
-            self.chunk_pub.publish(UInt8MultiArray(data=chunk))
-            n += 1
-            time.sleep(self.args.chunk_interval)
+        rid = self.reply_id
+        chunks = list(split_chunks(rid, wav_bytes))
+        count = len(chunks)
+        base = 0  # first chunk StackChan is missing
+        nxt = 0  # next chunk to send
+        sent = 0
+        t0 = last_progress = time.monotonic()
+        while base < count:
+            while nxt < count and nxt < base + self.args.window:
+                self.chunk_pub.publish(UInt8MultiArray(data=chunks[nxt]))
+                sent += 1
+                nxt += 1
+                if self.args.chunk_interval > 0:
+                    time.sleep(self.args.chunk_interval)
+            self.ack_event.wait(0.05)
+            self.ack_event.clear()
+            aid, first_missing, _ = self.ack
+            now = time.monotonic()
+            if aid == rid and first_missing > base:
+                base = first_missing
+                last_progress = now
+                nxt = max(nxt, base)
+            elif now - last_progress > self.args.resend_timeout:
+                nxt = base  # go back to the first missing chunk
+                last_progress = now
+            if now - t0 > 30.0:
+                self.get_logger().warn(f"reply #{rid}: gave up at {base}/{count} chunks")
+                return
+        sec = time.monotonic() - t0
         self.get_logger().info(
-            f"sent reply #{self.reply_id}: {n} chunks in {time.monotonic() - t0:.2f} s"
+            f"sent reply #{rid}: {count} chunks ({len(wav_bytes) / 1024:.0f} KB) in {sec:.2f} s "
+            f"({len(wav_bytes) / 1024 / max(sec, 1e-3):.0f} KB/s), {sent - count} resent"
         )
 
     def play(self, name):
@@ -334,7 +375,13 @@ def main():
     parser.add_argument("--system-prompt", default=SYSTEM_PROMPT)
     parser.add_argument("--history", type=int, default=5, help="conversation turns to remember")
     parser.add_argument(
-        "--chunk-interval", type=float, default=0.02, help="wait between chunks sent [s]"
+        "--window", type=int, default=8, help="chunks sent ahead of StackChan's ack"
+    )
+    parser.add_argument(
+        "--chunk-interval", type=float, default=0.005, help="wait between chunks sent [s]"
+    )
+    parser.add_argument(
+        "--resend-timeout", type=float, default=0.3, help="resend when no ack progress [s]"
     )
     parser.add_argument("--save-dir", default="", help="save recorded WAVs here (debug)")
     args, ros_args = parser.parse_known_args()

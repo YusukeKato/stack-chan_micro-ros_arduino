@@ -1,6 +1,7 @@
 #include "talk.h"
 
 #include <M5StackChan.h>
+#include <std_msgs/msg/int32_multi_array.h>
 #include <std_msgs/msg/string.h>
 #include <std_msgs/msg/u_int8_multi_array.h>
 
@@ -53,11 +54,21 @@ static uint8_t voice_data[TALK_HEADER_BYTES + TALK_CHUNK_BYTES];
 static uint8_t *rx_buf = nullptr;    // WAV being received (PSRAM)
 static uint8_t *rx_flags = nullptr;  // 1 per received chunk
 static uint16_t rx_id = 0;
+static int32_t rx_done_id = -1;  // last reply received completely
+static uint16_t rx_done_count = 0;
 static uint16_t rx_count = 0;
 static uint16_t rx_got = 0;
+static uint16_t rx_next = 0;   // first chunk not received yet (all before it are received)
+static uint16_t rx_acked = 0;  // rx_got when the last ack was sent
 static size_t rx_size = 0;
 static uint32_t rx_start_ms = 0;
 static uint32_t rx_last_ms = 0;
+
+// ack: [reply id, first missing chunk, received chunks, number of chunks] (best effort)
+static const uint16_t ACK_EVERY = 4;  // chunks
+static rcl_publisher_t ack_pub;
+static std_msgs__msg__Int32MultiArray ack_msg;
+static int32_t ack_data[4];
 
 static rcl_publisher_t state_pub;
 static std_msgs__msg__String state_msg;
@@ -102,6 +113,17 @@ static void free_rx() {
   rx_flags = nullptr;
   rx_count = 0;
   rx_got = 0;
+  rx_next = 0;
+  rx_acked = 0;
+}
+
+// Tell the PC how far the reply has arrived: it sends the next chunks (window) or resends.
+static void send_ack(uint16_t id, uint16_t next, uint16_t got, uint16_t count) {
+  ack_data[0] = id;
+  ack_data[1] = next;
+  ack_data[2] = got;
+  ack_data[3] = count;
+  publish(&ack_pub, &ack_msg);
 }
 
 // ---- recording ----
@@ -186,6 +208,10 @@ static void voice_callback(const void *msgin) {
     if (index == 0) display_log("[WARN] Talk: reply #%u ignored while recording", (unsigned)id);
     return;
   }
+  if (id == rx_done_id && count == rx_done_count) {  // resent: our last ack was lost
+    send_ack(id, count, count, count);
+    return;
+  }
   if (rx_buf == nullptr || id != rx_id || count != rx_count) {  // new reply
     free_rx();
     rx_buf = (uint8_t *)ps_malloc((size_t)count * TALK_CHUNK_BYTES);
@@ -202,16 +228,25 @@ static void voice_callback(const void *msgin) {
     set_state(RECEIVING);
   }
   rx_last_ms = millis();
-  if (rx_flags[index]) return;  // duplicate
-  rx_flags[index] = 1;
-  rx_got++;
-  memcpy(rx_buf + (size_t)index * TALK_CHUNK_BYTES, d + TALK_HEADER_BYTES, len);
-  if (index == count - 1) rx_size = (size_t)index * TALK_CHUNK_BYTES + len;
+  if (!rx_flags[index]) {
+    rx_flags[index] = 1;
+    rx_got++;
+    memcpy(rx_buf + (size_t)index * TALK_CHUNK_BYTES, d + TALK_HEADER_BYTES, len);
+    if (index == count - 1) rx_size = (size_t)index * TALK_CHUNK_BYTES + len;
+    while (rx_next < rx_count && rx_flags[rx_next]) rx_next++;
+  }
+  // ack every few chunks, on a gap or a duplicate (the PC is resending), and at the end
+  if (rx_got - rx_acked >= ACK_EVERY || index != rx_next - 1 || rx_got == rx_count) {
+    rx_acked = rx_got;
+    send_ack(rx_id, rx_next, rx_got, rx_count);
+  }
   if (rx_got < rx_count) return;
 
   uint32_t ms = millis() - rx_start_ms;
   display_log("Talk: received #%u (%u KB) in %lu ms (%.1f KB/s)", (unsigned)rx_id,
               (unsigned)(rx_size / 1024), (unsigned long)ms, ms > 0 ? rx_size / 1.024f / ms : 0.0f);
+  rx_done_id = rx_id;
+  rx_done_count = rx_count;
   uint8_t *wav = rx_buf;
   size_t size = rx_size;
   rx_buf = nullptr;  // play_voice_data() takes it
@@ -220,6 +255,8 @@ static void voice_callback(const void *msgin) {
 }
 
 // ---- public ----
+
+bool talk_expects_data() { return ready && (state == THINKING || state == RECEIVING); }
 
 void update_talk() {
   if (!ready) return;
@@ -289,6 +326,18 @@ void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms,
   ret = rclc_publisher_init_default(
       &state_pub, node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String), "stackchan/talk/state");
   if (!check(ret, "Talk state publisher")) return;
+
+  // best effort: small and frequent, must not block the reception
+  ret = rclc_publisher_init_best_effort(&ack_pub, node,
+                                        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray),
+                                        "stackchan/voice/ack");
+  if (!check(ret, "Talk ack publisher")) return;
+  ack_msg.layout.dim.data = nullptr;
+  ack_msg.layout.dim.size = 0;
+  ack_msg.layout.dim.capacity = 0;
+  ack_msg.data.data = ack_data;
+  ack_msg.data.size = 4;
+  ack_msg.data.capacity = 4;
 
   // reliable with a deeper queue on the agent side, so that chunks sent in a burst are kept
   rmw_qos_profile_t qos = rmw_qos_profile_default;
