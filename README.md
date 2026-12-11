@@ -27,7 +27,7 @@ Node: `stackchan_node`
 Sensor topics are best effort so that publishing never waits for delivery. To subscribe from your own node, use a best effort QoS (e.g. `rclpy.qos.qos_profile_sensor_data`); a reliable subscriber receives nothing. `ros2 topic echo` / `hz` adapt automatically.
 The camera stays reliable because a frame is larger than one UDP packet (best effort cannot split it).
 
-Each feature can be turned on/off in `config.h`.
+Each feature can be turned on/off in `config.h`. The camera and the talk are off by default (`ENABLE_CAMERA`, `ENABLE_TALK`); the talk needs an OpenAI API key.
 
 ## Development Environment
 Verified on the following versions.
@@ -137,7 +137,7 @@ ros2 topic echo /stackchan/joint_states
 ```
 
 ### Camera
-JPEG, 160 x 120, 5 Hz. Settings are at the top of `src/camera.cpp`.
+Off by default: turn it on with `ENABLE_CAMERA = true` in `config.h`. JPEG, 160 x 120, 5 Hz. Settings are at the top of `src/camera.cpp`.
 A frame must fit in one micro-ROS message (about 2 KB), and frames near that limit broke the micro-ROS Agent. The JPEG quality is adjusted per frame (5-30) to keep frames below 1700 bytes. The Camera line on the screen shows the size and quality.
 
 ```sh
@@ -245,7 +245,7 @@ The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
 - If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
 ### Talk
-Talk with StackChan: touch the head, speak for up to 8 seconds, and StackChan answers with its voice. Turn it off with `ENABLE_TALK = false` in `config.h`.
+Talk with StackChan: touch the head, speak for up to 8 seconds, and StackChan answers with its voice. Off by default: turn it on with `ENABLE_TALK = true` in `config.h` (it needs an OpenAI API key on the PC).
 
 micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/tone`, [Speaker](#speaker)) is off while `ENABLE_TALK = true`.
 
