@@ -20,8 +20,16 @@ static const uint32_t RECEIVE_TIMEOUT_MS = 5000;    // give up when no chunk arr
 static const uint32_t CHUNK_RETRY_MS = 2000;        // retry an unconfirmed chunk this long
 static const size_t MAX_REPLY_BYTES = 1 << 20;      // 1 MB (about 30 s at 16 kHz)
 static const size_t WAV_HEADER_BYTES = 44;
-static const uint32_t ACK_PERIOD_MS = 100;   // ack also periodically while receiving
-static const uint8_t MIC_MAGNIFICATION = 8;  // CoreS3 default 2: too quiet, 32: clipped
+static const uint32_t ACK_PERIOD_MS = 100;  // ack also periodically while receiving
+// end of speech: stop recording early when the voice has stopped for SILENCE_END_MS
+// (RMS of each 0.1 s block, 16 bit full scale = 32768)
+static const float SPEECH_RMS = 800.0f;         // a block louder than this is speech
+static const float SILENCE_RMS = 400.0f;        // a block quieter than this is silence
+static const uint32_t MIN_SPEECH_MS = 300;      // speech needed before the end is detected
+static const uint32_t SILENCE_END_MS = 1000;    // silence after speech -> stop
+static const uint32_t NO_SPEECH_MS = 4000;      // no speech at all -> cancel (nothing is sent)
+static const size_t MIC_MARGIN_SAMPLES = 4800;  // analyze 0.3 s behind real time (written)
+static const uint8_t MIC_MAGNIFICATION = 8;     // CoreS3 default 2: too quiet, 32: clipped
 
 enum TalkState { IDLE, LISTENING, SENDING, THINKING, RECEIVING, SPEAKING };
 static const char *STATE_NAMES[] = {"idle",     "listening", "sending",
@@ -33,8 +41,14 @@ static uint8_t speaker_volume = 128;
 
 // recording (WAV file in PSRAM: header + samples)
 static uint8_t *rec_buf = nullptr;
-static size_t rec_samples = 0;  // samples to record
-static size_t rec_queued = 0;   // samples queued to M5.Mic.record()
+static size_t rec_samples = 0;   // samples to record
+static size_t rec_queued = 0;    // samples queued to M5.Mic.record()
+static size_t rec_len = 0;       // samples in the recording (shorter when stopped early)
+static size_t rec_analyzed = 0;  // samples checked for speech / silence
+static uint32_t rec_start_ms = 0;
+static uint32_t speech_ms = 0;   // total speech so far
+static uint32_t silence_ms = 0;  // silence since the last speech block
+static float max_rms = 0.0f, min_rms = 1e9f;
 static bool touch_prev = false;
 static uint32_t last_touch_read_ms = 0;
 static uint32_t idle_since_ms = 0;
@@ -150,6 +164,12 @@ static void start_listening() {
     return;
   }
   rec_queued = 0;
+  rec_analyzed = 0;
+  speech_ms = silence_ms = 0;
+  max_rms = 0.0f;
+  min_rms = 1e9f;
+  memset(rec_buf + WAV_HEADER_BYTES, 0, rec_samples * 2);  // unwritten blocks read as silence
+  rec_start_ms = millis();
   display_log("Talk: listening %u ms", (unsigned)(rec_samples * 1000 / MIC_RATE));
   set_state(LISTENING);
 }
@@ -162,12 +182,49 @@ static void update_listening() {
     if (!M5.Mic.record(samples + rec_queued, n, MIC_RATE)) break;
     rec_queued += n;
   }
-  if (rec_queued < rec_samples || M5.Mic.isRecording()) return;
-  M5.Mic.end();
+  // speech / silence of the blocks already written (time based: the mic fills them in order)
+  size_t written = (size_t)((uint64_t)(millis() - rec_start_ms) * MIC_RATE / 1000);
+  written = written > MIC_MARGIN_SAMPLES ? min(written - MIC_MARGIN_SAMPLES, rec_queued) : 0;
+  bool stop = false, cancel = false;
+  while (rec_analyzed + MIC_BLOCK_SAMPLES <= written && !stop) {
+    float sum = 0.0f;
+    for (size_t i = 0; i < MIC_BLOCK_SAMPLES; i++) {
+      float v = samples[rec_analyzed + i];
+      sum += v * v;
+    }
+    float rms = sqrtf(sum / MIC_BLOCK_SAMPLES);
+    max_rms = max(max_rms, rms);
+    min_rms = min(min_rms, rms);
+    rec_analyzed += MIC_BLOCK_SAMPLES;
+    uint32_t block_ms = MIC_BLOCK_SAMPLES * 1000 / MIC_RATE;
+    if (rms > SPEECH_RMS) {
+      speech_ms += block_ms;
+      silence_ms = 0;
+    } else if (rms < SILENCE_RMS) {
+      silence_ms += block_ms;
+    }
+    uint32_t at_ms = rec_analyzed * 1000 / MIC_RATE;
+    if (speech_ms >= MIN_SPEECH_MS && silence_ms >= SILENCE_END_MS) stop = true;
+    if (speech_ms < MIN_SPEECH_MS && at_ms >= NO_SPEECH_MS) stop = cancel = true;
+  }
+  bool full = rec_queued >= rec_samples && !M5.Mic.isRecording();
+  if (!stop && !full) return;
+  M5.Mic.end();  // also drops the blocks still queued
   M5.Speaker.begin();
   M5.Speaker.setVolume(speaker_volume);
-  size_t bytes = WAV_HEADER_BYTES + rec_samples * 2;
-  write_wav_header(rec_buf, rec_samples * 2);
+  rec_len = stop ? rec_analyzed : rec_samples;
+  display_log("Talk: %s at %u ms (speech %lu ms, block rms %.0f-%.0f)",
+              cancel ? "no speech, canceled"
+              : stop ? "end of speech"
+                     : "time up",
+              (unsigned)(rec_len * 1000 / MIC_RATE), (unsigned long)speech_ms, min_rms, max_rms);
+  if (cancel) {
+    play_voice("unknown");  // わかりません (if the voice clips are written)
+    set_state(IDLE);
+    return;
+  }
+  size_t bytes = WAV_HEADER_BYTES + rec_len * 2;
+  write_wav_header(rec_buf, rec_len * 2);
   utterance_id++;
   send_index = 0;
   send_count = (bytes + TALK_CHUNK_BYTES - 1) / TALK_CHUNK_BYTES;
@@ -181,7 +238,7 @@ static void update_listening() {
 // ---- sending (one chunk per loop, reliable: waits for the agent's acknowledgement) ----
 
 static void update_sending() {
-  size_t bytes = WAV_HEADER_BYTES + rec_samples * 2;
+  size_t bytes = WAV_HEADER_BYTES + rec_len * 2;
   size_t offset = (size_t)send_index * TALK_CHUNK_BYTES;
   size_t len = min(TALK_CHUNK_BYTES, bytes - offset);
   put_le(mic_data, utterance_id, 2);
