@@ -15,4 +15,8 @@ void setup_face(rcl_node_t *node, rclc_executor_t *executor);
 // Call every loop(): blinks, closes the mouth when no level arrives, redraws when changed.
 void update_face();
 
+// Set the mouth open level 0.0-1.0 from the device (same as /stackchan/face/mouth).
+// The mouth closes when no level is set for 300 ms. Used for lip sync of voice clips.
+void face_set_mouth(float level);
+
 #endif  // STACKCHAN_FACE_H

@@ -18,6 +18,7 @@ Node: `stackchan_node`
 | `/stackchan/tone` | `std_msgs/msg/Float32MultiArray` | subscribe | - | reliable |
 | `/stackchan/face/expression` | `std_msgs/msg/String` | subscribe | - | reliable |
 | `/stackchan/face/mouth` | `std_msgs/msg/Float32` | subscribe | - | best effort |
+| `/stackchan/voice/play` | `std_msgs/msg/String` | subscribe | - | reliable |
 
 Sensor topics are best effort so that publishing never waits for delivery. To subscribe from your own node, use a best effort QoS (e.g. `rclpy.qos.qos_profile_sensor_data`); a reliable subscriber receives nothing. `ros2 topic echo` / `hz` adapt automatically.
 The camera stays reliable because a frame is larger than one UDP packet (best effort cannot split it).
@@ -83,13 +84,21 @@ arduino-cli upload -b m5stack:esp32:m5stack_cores3 -p <PORT> .
 
 Replace `<PORT>` with the serial port of your StackChan (e.g. `/dev/ttyACM0`).
 
-6. Start micro-ROS Agent.
+The sketch folder has its own `partitions.csv` (apps 3 MB x2 and a 9.9 MB data area for the voice clips); the build uses it instead of the board's default layout. The upload size limit shown by arduino-cli is still the default 1.25 MB.
+
+6. Write the voice clips to your StackChan (once, and again when you change `data/`). See [Voice](#voice).
+
+```sh
+tools/voice/upload_voice.sh <PORT>
+```
+
+7. Start micro-ROS Agent.
 
 ```sh
 docker run -it --rm --net=host microros/micro-ros-agent:jazzy udp4 --port 8888 -v6
 ```
 
-7. Press the reset button on your StackChan to restart it.
+8. Press the reset button on your StackChan to restart it.
 
 ## Screen
 With `ENABLE_FACE = true` (default), the screen shows the logs below until the micro-ROS Agent is connected and the ROS 2 setup is done, then switches to the face (see [Face](#face)). Logs keep going to Serial. With `ENABLE_FACE = false`, the screen keeps showing the logs.
@@ -185,10 +194,49 @@ ros2 topic pub --once /stackchan/face/expression std_msgs/msg/String "{data: hap
 ros2 topic pub -r 20 --qos-reliability best_effort /stackchan/face/mouth std_msgs/msg/Float32 "{data: 0.8}"
 ```
 
+### Voice
+Plays voice clips (WAV) stored in the flash (LittleFS). Turn it off with `ENABLE_VOICE = false` in `config.h`. The volume is `SPEAKER_VOLUME`.
+
+- `boot` plays at power-on and `ready` when the ROS 2 setup is done.
+- Send a clip name (file name without `.wav`) to play it. A new clip stops the current one. An unknown name is ignored with `[WARN]`.
+- While a clip plays, the mouth of the face moves with its volume (lip sync on the device).
+
+```sh
+ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: red}"
+```
+
+| Name | Voice | Name | Voice |
+|---|---|---|---|
+| `boot` | 起動しました | `unknown` | わかりません |
+| `ready` | 準備完了です | `disconnected` | 接続が切れました |
+| `start` | 開始します | `reconnected` | 再接続しました |
+| `end` | 終了します | `battery_low` | バッテリーが少なくなりました |
+| `red` | あか | `charging` | 充電を開始します |
+| `blue` | あお | `error` | エラーが発生しました |
+| `green` | みどり | `yes` | はい |
+| `black` | くろ | `no` | いいえ |
+| `white` | しろ | `hello` | こんにちは |
+| `yellow` | きいろ | `thanks` | ありがとう |
+
+Add or change clips:
+1. Edit `VOICES` in `tools/voice/generate_voice.py` (name -> text) and run it with the [VOICEVOX](https://voicevox.hiroshiba.jp/) engine. Any WAV can also be put in `data/voice/` by hand; 16 kHz / 16 bit / mono is recommended (lip sync works only with 16 bit mono).
+
+```sh
+docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
+python3 tools/voice/generate_voice.py
+```
+
+2. Write them with `tools/voice/upload_voice.sh <PORT>`. Only the data partition is written; the firmware stays. The data area holds about 5 minutes of 16 kHz audio.
+
+Voice clips in `data/voice/`: VOICEVOX:春日部つむぎ. Follow the [VOICEVOX terms](https://voicevox.hiroshiba.jp/term/) and the [春日部つむぎ terms](https://tsumugi-official.studio.site/rule) when you use them.
+
 ## File Structure
 ```
 stack-chan_micro-ros_arduino.ino  # main: Wi-Fi, micro-ROS node, executor
 config.h.example                  # copy to config.h
+partitions.csv                    # flash layout (apps + LittleFS data)
+data/voice/                       # voice clips (written with tools/voice/upload_voice.sh)
+tools/voice/                      # generate_voice.py (VOICEVOX), upload_voice.sh
 src/
   motor.h/.cpp        # joint_states, joint_commands
   camera.h/.cpp       # camera/image/compressed
@@ -197,6 +245,7 @@ src/
   imu.h/.cpp          # imu
   speaker.h/.cpp      # tone
   face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
+  voice.h/.cpp        # voice/play (WAV clips in LittleFS, lip sync)
   display_log.h/.cpp  # logs to Serial and the screen
   ros_utils.h/.cpp    # stamp, string, publish and check helpers
   wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent

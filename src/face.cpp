@@ -193,14 +193,18 @@ static void expression_callback(const void *msgin) {
 
 static void mouth_callback(const void *msgin) {
   const std_msgs__msg__Float32 *msg = (const std_msgs__msg__Float32 *)msgin;
-  float v = constrain(msg->data, 0.0f, 1.0f);
+  face_set_mouth(msg->data);
+}
+
+// ---- public ----
+
+void face_set_mouth(float level_in) {
+  float v = constrain(level_in, 0.0f, 1.0f);
   int level = (int)lroundf(v * MOUTH_STEPS);
   if (level <= 1) level = 0;  // below ~0.05: closed
   last_mouth_ms = millis();
   mouth_target = level;  // update_face() moves mouth_level toward it
 }
-
-// ---- public ----
 
 void update_face() {
   if (!canvas_ok) return;

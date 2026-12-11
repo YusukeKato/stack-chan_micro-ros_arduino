@@ -16,8 +16,9 @@ const bool ENABLE_BATTERY = true;
 const bool ENABLE_TOUCH = true;
 const bool ENABLE_IMU = true;
 const bool ENABLE_SPEAKER = true;
+const bool ENABLE_VOICE = true;  // voice clips in LittleFS (tools/voice/upload_voice.sh)
 
-// speaker volume (0-255)
+// speaker volume (0-255, tone and voice)
 const uint8_t SPEAKER_VOLUME = 128;
 
 // show logs on the screen (Serial log is always on)
