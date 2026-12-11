@@ -73,8 +73,8 @@ TOOLS = [
             "name": "look",
             "description": (
                 "首を指定した角度に向ける。角度は度で、正面が yaw=0, pitch=0。"
-                "左右は、スタックチャンと向かい合っている人から見た向きで言う。"
-                f"yaw は(人から見て)右が正、左が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
+                "左右は、スタックチャン自身から見た向き。"
+                f"yaw は右が正、左が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
                 f"pitch は上が正({PITCH_MIN:.0f}〜{PITCH_MAX:.0f}、正面より下は向けない)。"
                 "省略した軸は今の角度のまま。"
                 "目安: 正面は yaw=0 と pitch=0 の両方を指定する。右は yaw=40、左は yaw=-40、"
@@ -85,7 +85,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "yaw_deg": {"type": "number", "description": "人から見て右が正、左が負 [度]"},
+                    "yaw_deg": {"type": "number", "description": "スタックチャンから見て右が正、左が負 [度]"},
                     "pitch_deg": {"type": "number", "description": "上が正、0が正面 [度]"},
                 },
             },
@@ -482,8 +482,8 @@ class TalkNode(Node):
         return f"unknown function: {name}"
 
     def move(self, yaw, pitch):
-        """yaw: right as seen by the person facing StackChan is positive (= yaw_joint, positive to
-        the robot's own left). pitch: up is positive. [deg]"""
+        """yaw: StackChan's own right is positive (checked on the device: positive yaw_joint
+        turns it to its right). pitch: up is positive. [deg]"""
         yaw = max(-YAW_LIMIT, min(YAW_LIMIT, float(yaw)))
         pitch = max(PITCH_MIN, min(PITCH_MAX, float(pitch)))
         msg = JointState()
