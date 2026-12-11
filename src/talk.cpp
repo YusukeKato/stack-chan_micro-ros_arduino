@@ -20,8 +20,8 @@ static const uint32_t RECEIVE_TIMEOUT_MS = 5000;    // give up when no chunk arr
 static const uint32_t CHUNK_RETRY_MS = 2000;        // retry an unconfirmed chunk this long
 static const size_t MAX_REPLY_BYTES = 1 << 20;      // 1 MB (about 30 s at 16 kHz)
 static const size_t WAV_HEADER_BYTES = 44;
-static const uint32_t ACK_PERIOD_MS = 100;    // ack also periodically while receiving
-static const uint8_t MIC_MAGNIFICATION = 32;  // M5Unified default for CoreS3 is 2 (too quiet)
+static const uint32_t ACK_PERIOD_MS = 100;   // ack also periodically while receiving
+static const uint8_t MIC_MAGNIFICATION = 8;  // CoreS3 default 2: too quiet, 32: clipped
 
 enum TalkState { IDLE, LISTENING, SENDING, THINKING, RECEIVING, SPEAKING };
 static const char *STATE_NAMES[] = {"idle",     "listening", "sending",
