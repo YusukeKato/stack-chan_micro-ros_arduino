@@ -203,7 +203,10 @@ Plays voice clips (WAV) stored in the flash (LittleFS). Turn it off with `ENABLE
 
 ```sh
 ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: red}"
+ros2 topic pub --once /stackchan/voice/play std_msgs/msg/String "{data: 'yes'}"
 ```
+
+Quote `yes` and `no` on the command line: YAML reads them as `True` / `False` otherwise. Nodes that publish from code are not affected.
 
 | Name | Voice | Name | Voice |
 |---|---|---|---|
