@@ -358,19 +358,22 @@ class TalkNode(Node):
                 self.joint[1] = math.degrees(pos)
 
     def on_state(self, msg):
-        if self.reset_timer:
-            self.reset_timer.cancel()
-            self.reset_timer = None
         if msg.data == "idle" and self.expression_changed:
             self.schedule_reset()
 
-    def schedule_reset(self):
+    def schedule_reset(self, extra=0.0):
+        """Reset the face reset_delay (+ extra) seconds from now (replaces a pending reset)."""
         if self.args.reset_delay < 0:
             return
-        self.reset_timer = threading.Timer(self.args.reset_delay, self.reset_body)
+        if self.reset_timer:
+            self.reset_timer.cancel()
+        self.reset_timer = threading.Timer(self.args.reset_delay + extra, self.reset_body)
         self.reset_timer.start()
 
     def reset_body(self):
+        self.reset_timer = None
+        if not self.expression_changed:
+            return
         self.expression_changed = False
         self.expression_pub.publish(String(data="neutral"))
         self.get_logger().info("face reset: neutral")
@@ -474,6 +477,9 @@ class TalkNode(Node):
             expression = args.get("expression")
             if expression not in EXPRESSIONS:
                 return f"unknown expression: {expression}"
+            if self.reset_timer:  # a new expression: do not reset it with the old timer
+                self.reset_timer.cancel()
+                self.reset_timer = None
             self.expression_pub.publish(String(data=expression))
             self.expression_changed = expression != "neutral"
             return "ok"
@@ -512,6 +518,9 @@ class TalkNode(Node):
             self.play("error")
             return
         self.send(wav_bytes)
+        if self.expression_changed:
+            # also without the "idle" state (e.g. lost, or the reply was dropped while recording)
+            self.schedule_reset(extra=sec)
 
     def send(self, wav_bytes):
         """Selective repeat: send the chunks in a window from the first chunk StackChan is
