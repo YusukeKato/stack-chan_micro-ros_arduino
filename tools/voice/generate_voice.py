@@ -44,6 +44,9 @@ VOICES = {
     "no": "いいえ",
     "hello": "こんにちは",
     "thanks": "ありがとう",
+    "found": "見つけました",
+    "success": "成功しました",
+    "failure": "失敗しました",
 }
 
 SPEAKER_ID = 8  # 春日部つむぎ (ノーマル)

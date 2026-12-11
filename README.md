@@ -220,6 +220,8 @@ Quote `yes` and `no` on the command line: YAML reads them as `True` / `False` ot
 | `black` | くろ | `no` | いいえ |
 | `white` | しろ | `hello` | こんにちは |
 | `yellow` | きいろ | `thanks` | ありがとう |
+| `found` | 見つけました | `success` | 成功しました |
+| `failure` | 失敗しました | | |
 
 Add or change clips:
 1. Edit `VOICES` in `tools/voice/generate_voice.py` (name -> text) and run it with the [VOICEVOX](https://voicevox.hiroshiba.jp/) engine. Any WAV can also be put in `data/voice/` by hand; 16 kHz / 16 bit / mono is recommended (lip sync works only with 16 bit mono).
