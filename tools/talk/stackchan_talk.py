@@ -73,18 +73,19 @@ TOOLS = [
             "name": "look",
             "description": (
                 "首を指定した角度に向ける。角度は度で、正面が yaw=0, pitch=0。"
-                f"yaw は左が正、右が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
+                "左右は、スタックチャンと向かい合っている人から見た向きで言う。"
+                f"yaw は(人から見て)右が正、左が負({-YAW_LIMIT:.0f}〜{YAW_LIMIT:.0f})。"
                 f"pitch は上が正({PITCH_MIN:.0f}〜{PITCH_MAX:.0f}、正面より下は向けない)。"
                 "省略した軸は今の角度のまま。"
-                "目安: 正面は yaw=0 と pitch=0 の両方を指定する。右は yaw=-40、左は yaw=40、"
-                "上は pitch=30、右上は yaw=-40 pitch=30、左上は yaw=40 pitch=30。"
+                "目安: 正面は yaw=0 と pitch=0 の両方を指定する。右は yaw=40、左は yaw=-40、"
+                "上は pitch=30、右上は yaw=40 pitch=30、左上は yaw=-40 pitch=30。"
                 "「少し」「もう少し」は今の角度から10〜15度、「もっと」「思いきり」は30度以上動かす。"
                 "相対的な指示は今の角度(システムメッセージに書いてある)から計算する。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "yaw_deg": {"type": "number", "description": "左が正、右が負 [度]"},
+                    "yaw_deg": {"type": "number", "description": "人から見て右が正、左が負 [度]"},
                     "pitch_deg": {"type": "number", "description": "上が正、0が正面 [度]"},
                 },
             },
@@ -295,6 +296,10 @@ class TalkNode(Node):
         self.joint_pub = self.create_publisher(JointState, "/stackchan/joint_commands", 10)
         self.expression_pub = self.create_publisher(String, "/stackchan/face/expression", 10)
         self.gesture_lock = threading.Lock()
+        # back to the front and neutral after the reply has been spoken
+        self.body_changed = False
+        self.reset_timer = None
+        self.create_subscription(String, "/stackchan/talk/state", self.on_state, 10)
         self.play_pub = self.create_publisher(String, "/stackchan/voice/play", 10)
         self.heard_pub = self.create_publisher(String, "/stackchan/talk/heard", 10)
         self.reply_pub = self.create_publisher(String, "/stackchan/talk/reply", 10)
@@ -351,6 +356,26 @@ class TalkNode(Node):
                 self.joint[0] = math.degrees(pos)
             elif name == "pitch_joint":
                 self.joint[1] = math.degrees(pos)
+
+    def on_state(self, msg):
+        if self.reset_timer:
+            self.reset_timer.cancel()
+            self.reset_timer = None
+        if msg.data == "idle" and self.body_changed:
+            self.schedule_reset()
+
+    def schedule_reset(self):
+        if self.args.reset_delay < 0:
+            return
+        self.reset_timer = threading.Timer(self.args.reset_delay, self.reset_body)
+        self.reset_timer.start()
+
+    def reset_body(self):
+        with self.gesture_lock:
+            self.body_changed = False
+            self.expression_pub.publish(String(data="neutral"))
+            self.move(0.0, 0.0)
+        self.get_logger().info("body reset: neutral, front")
 
     def on_text(self, msg):
         self.jobs.put(("text", msg.data))
@@ -418,7 +443,9 @@ class TalkNode(Node):
                 reply = (chat(self.api_key, self.args.chat_model, messages).get("content") or "").strip()
         self.get_logger().info(f"reply ({time.monotonic() - t0:.1f} s): {reply!r}")
         if not reply:
-            if not calls:
+            if calls:
+                self.schedule_reset()  # nothing to speak: no "idle" after speaking comes
+            else:
                 self.play("unknown")
             return
         self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
@@ -436,6 +463,7 @@ class TalkNode(Node):
         except json.JSONDecodeError:
             args = {}
         self.get_logger().info(f"tool: {name} {args}")
+        self.body_changed = True
         if name == "look":
             yaw = args.get("yaw_deg", self.joint[0])
             pitch = args.get("pitch_deg", self.joint[1])
@@ -454,6 +482,8 @@ class TalkNode(Node):
         return f"unknown function: {name}"
 
     def move(self, yaw, pitch):
+        """yaw: right as seen by the person facing StackChan is positive (= yaw_joint, positive to
+        the robot's own left). pitch: up is positive. [deg]"""
         yaw = max(-YAW_LIMIT, min(YAW_LIMIT, float(yaw)))
         pitch = max(PITCH_MIN, min(PITCH_MAX, float(pitch)))
         msg = JointState()
@@ -555,6 +585,12 @@ def main():
     )
     parser.add_argument("--save-dir", default="", help="save recorded WAVs here (debug)")
     parser.add_argument("--no-body", action="store_true", help="do not move the head or the face")
+    parser.add_argument(
+        "--reset-delay",
+        type=float,
+        default=2.0,
+        help="back to the front and neutral this long after speaking [s] (negative: never)",
+    )
     parser.add_argument(
         "--gesture-step", type=float, default=STEP_SEC, help="wait between gesture poses [s]"
     )
