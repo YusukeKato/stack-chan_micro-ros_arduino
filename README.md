@@ -228,7 +228,15 @@ python3 tools/voice/generate_voice.py
 
 2. Write them with `tools/voice/upload_voice.sh <PORT>`. Only the data partition is written; the firmware stays. The data area holds about 5 minutes of 16 kHz audio.
 
-Voice clips in `data/voice/`: VOICEVOX:春日部つむぎ. Follow the [VOICEVOX terms](https://voicevox.hiroshiba.jp/term/) and the [春日部つむぎ terms](https://tsumugi-official.studio.site/rule) when you use them.
+#### Voice clip license
+The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
+
+- They follow the [VOICEVOX terms of use](https://voicevox.hiroshiba.jp/term/) and the [VOICEVOX「春日部つむぎ」terms of use](https://tsumugi-official.studio.site/rule): they can be used for commercial and non-commercial purposes with the credit `VOICEVOX:春日部つむぎ` shown somewhere (e.g. in a video or its description).
+- The license of this repository (MIT) does not apply to the voice clips.
+- If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
+
+## License
+The source code is under the [MIT License](LICENSE). The voice clips in `data/voice/` are not: see [Voice clip license](#voice-clip-license).
 
 ## File Structure
 ```
