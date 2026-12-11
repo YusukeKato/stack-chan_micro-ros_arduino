@@ -28,6 +28,8 @@ static const float SILENCE_RMS = 400.0f;        // a block quieter than this is 
 static const uint32_t MIN_SPEECH_MS = 300;      // speech needed before the end is detected
 static const uint32_t SILENCE_END_MS = 1000;    // silence after speech -> stop
 static const uint32_t NO_SPEECH_MS = 4000;      // no speech at all -> cancel (nothing is sent)
+static const uint32_t TOUCH_NOISE_MS = 500;     // ignore the start: the touch itself is loud
+static const int SPEECH_RUN_BLOCKS = 3;         // speech = this many loud blocks in a row
 static const size_t MIC_MARGIN_SAMPLES = 4800;  // analyze 0.3 s behind real time (written)
 static const uint8_t MIC_MAGNIFICATION = 8;     // CoreS3 default 2: too quiet, 32: clipped
 
