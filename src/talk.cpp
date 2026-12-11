@@ -1,0 +1,313 @@
+#include "talk.h"
+
+#include <M5StackChan.h>
+#include <std_msgs/msg/string.h>
+#include <std_msgs/msg/u_int8_multi_array.h>
+
+#include "display_log.h"
+#include "face.h"
+#include "ros_utils.h"
+#include "voice.h"
+
+// Tuning
+static const uint32_t MIC_RATE = 16000;             // [Hz] 16 bit mono
+static const size_t MIC_BLOCK_SAMPLES = 1600;       // 0.1 s per M5.Mic.record() call
+static const uint32_t TOUCH_PERIOD_MS = 50;         // touch sensor read interval
+static const uint32_t TOUCH_COOLDOWN_MS = 1000;     // ignore touches right after a conversation
+static const uint32_t THINKING_TIMEOUT_MS = 30000;  // give up waiting for the reply
+static const uint32_t RECEIVE_TIMEOUT_MS = 5000;    // give up when no chunk arrives
+static const int PUBLISH_RETRIES = 3;               // per chunk
+static const size_t MAX_REPLY_BYTES = 1 << 20;      // 1 MB (about 30 s at 16 kHz)
+static const size_t WAV_HEADER_BYTES = 44;
+static const size_t SUB_DEPTH = 100;  // agent-side queue of the voice chunk subscription
+
+enum TalkState { IDLE, LISTENING, SENDING, THINKING, RECEIVING, SPEAKING };
+static const char *STATE_NAMES[] = {"idle",     "listening", "sending",
+                                    "thinking", "receiving", "speaking"};
+
+static TalkState state = IDLE;
+static uint32_t state_ms = 0;  // when the state started
+static uint8_t speaker_volume = 128;
+
+// recording (WAV file in PSRAM: header + samples)
+static uint8_t *rec_buf = nullptr;
+static size_t rec_samples = 0;  // samples to record
+static size_t rec_queued = 0;   // samples queued to M5.Mic.record()
+static bool touch_prev = false;
+static uint32_t last_touch_read_ms = 0;
+static uint32_t idle_since_ms = 0;
+
+// sending
+static rcl_publisher_t mic_pub;
+static std_msgs__msg__UInt8MultiArray mic_msg;
+static uint8_t mic_data[TALK_HEADER_BYTES + TALK_CHUNK_BYTES];
+static uint16_t utterance_id = 0;
+static uint16_t send_index = 0;
+static uint16_t send_count = 0;
+static int send_retries = 0;
+
+// receiving
+static rcl_subscription_t voice_sub;
+static std_msgs__msg__UInt8MultiArray voice_msg;
+static uint8_t voice_data[TALK_HEADER_BYTES + TALK_CHUNK_BYTES];
+static uint8_t *rx_buf = nullptr;    // WAV being received (PSRAM)
+static uint8_t *rx_flags = nullptr;  // 1 per received chunk
+static uint16_t rx_id = 0;
+static uint16_t rx_count = 0;
+static uint16_t rx_got = 0;
+static size_t rx_size = 0;
+static uint32_t rx_start_ms = 0;
+static uint32_t rx_last_ms = 0;
+
+static rcl_publisher_t state_pub;
+static std_msgs__msg__String state_msg;
+static bool ready = false;
+
+static void put_le(uint8_t *p, uint32_t v, int bytes) {
+  for (int i = 0; i < bytes; i++) p[i] = (v >> (8 * i)) & 0xFF;
+}
+
+static uint16_t get_le16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+
+static void set_state(TalkState s) {
+  state = s;
+  state_ms = millis();
+  if (s == IDLE) idle_since_ms = state_ms;
+  face_set_mark(s == LISTENING                                      ? FACE_MARK_LISTENING
+                : (s == SENDING || s == THINKING || s == RECEIVING) ? FACE_MARK_THINKING
+                                                                    : FACE_MARK_NONE);
+  set_string(&state_msg.data, STATE_NAMES[s]);
+  publish(&state_pub, &state_msg);
+}
+
+static void write_wav_header(uint8_t *h, size_t data_bytes) {
+  memcpy(h, "RIFF", 4);
+  put_le(h + 4, 36 + data_bytes, 4);
+  memcpy(h + 8, "WAVEfmt ", 8);
+  put_le(h + 16, 16, 4);            // fmt size
+  put_le(h + 20, 1, 2);             // PCM
+  put_le(h + 22, 1, 2);             // mono
+  put_le(h + 24, MIC_RATE, 4);      // sample rate
+  put_le(h + 28, MIC_RATE * 2, 4);  // byte rate
+  put_le(h + 32, 2, 2);             // block align
+  put_le(h + 34, 16, 2);            // bits
+  memcpy(h + 36, "data", 4);
+  put_le(h + 40, data_bytes, 4);
+}
+
+static void free_rx() {
+  free(rx_buf);
+  free(rx_flags);
+  rx_buf = nullptr;
+  rx_flags = nullptr;
+  rx_count = 0;
+  rx_got = 0;
+}
+
+// ---- recording ----
+
+static void start_listening() {
+  stop_voice();
+  free_rx();
+  M5.Speaker.end();  // the mic and the speaker share I2S
+  if (!M5.Mic.begin()) {
+    display_log("[WARN] Talk: mic init failed");
+    M5.Speaker.begin();
+    M5.Speaker.setVolume(speaker_volume);
+    set_state(IDLE);
+    return;
+  }
+  rec_queued = 0;
+  display_log("Talk: listening %u ms", (unsigned)(rec_samples * 1000 / MIC_RATE));
+  set_state(LISTENING);
+}
+
+static void update_listening() {
+  int16_t *samples = (int16_t *)(rec_buf + WAV_HEADER_BYTES);
+  // keep the mic queue filled (isRecording() == 2: queue full)
+  while (rec_queued < rec_samples && M5.Mic.isRecording() < 2) {
+    size_t n = min(MIC_BLOCK_SAMPLES, rec_samples - rec_queued);
+    if (!M5.Mic.record(samples + rec_queued, n, MIC_RATE)) break;
+    rec_queued += n;
+  }
+  if (rec_queued < rec_samples || M5.Mic.isRecording()) return;
+  M5.Mic.end();
+  M5.Speaker.begin();
+  M5.Speaker.setVolume(speaker_volume);
+  size_t bytes = WAV_HEADER_BYTES + rec_samples * 2;
+  write_wav_header(rec_buf, rec_samples * 2);
+  utterance_id++;
+  send_index = 0;
+  send_count = (bytes + TALK_CHUNK_BYTES - 1) / TALK_CHUNK_BYTES;
+  send_retries = 0;
+  display_log("Talk: sending #%u (%u KB, %u chunks)", (unsigned)utterance_id,
+              (unsigned)(bytes / 1024), (unsigned)send_count);
+  set_state(SENDING);
+}
+
+// ---- sending (one chunk per loop, reliable: waits for the agent's acknowledgement) ----
+
+static void update_sending() {
+  size_t bytes = WAV_HEADER_BYTES + rec_samples * 2;
+  size_t offset = (size_t)send_index * TALK_CHUNK_BYTES;
+  size_t len = min(TALK_CHUNK_BYTES, bytes - offset);
+  put_le(mic_data, utterance_id, 2);
+  put_le(mic_data + 2, send_index, 2);
+  put_le(mic_data + 4, send_count, 2);
+  memcpy(mic_data + TALK_HEADER_BYTES, rec_buf + offset, len);
+  mic_msg.data.size = TALK_HEADER_BYTES + len;
+  if (!publish(&mic_pub, &mic_msg) && ++send_retries < PUBLISH_RETRIES) return;  // retry
+  if (send_retries >= PUBLISH_RETRIES) {
+    display_log("[WARN] Talk: chunk %u not confirmed", (unsigned)send_index);
+  }
+  send_retries = 0;
+  if (++send_index < send_count) return;
+  uint32_t ms = millis() - state_ms;
+  display_log("Talk: sent in %lu ms (%.1f KB/s)", (unsigned long)ms,
+              ms > 0 ? bytes / 1.024f / ms : 0.0f);
+  set_state(THINKING);
+}
+
+// ---- receiving ----
+
+static void voice_callback(const void *msgin) {
+  const std_msgs__msg__UInt8MultiArray *msg = (const std_msgs__msg__UInt8MultiArray *)msgin;
+  if (msg->data.size < TALK_HEADER_BYTES) return;
+  const uint8_t *d = msg->data.data;
+  uint16_t id = get_le16(d), index = get_le16(d + 2), count = get_le16(d + 4);
+  size_t len = msg->data.size - TALK_HEADER_BYTES;
+  if (count == 0 || index >= count || (size_t)count * TALK_CHUNK_BYTES > MAX_REPLY_BYTES ||
+      (index < count - 1 && len != TALK_CHUNK_BYTES)) {
+    display_log("[WARN] Talk: bad chunk %u/%u (%u B)", (unsigned)index, (unsigned)count,
+                (unsigned)len);
+    return;
+  }
+  if (state == LISTENING || state == SENDING) {  // the speaker is off / busy recording
+    if (index == 0) display_log("[WARN] Talk: reply #%u ignored while recording", (unsigned)id);
+    return;
+  }
+  if (rx_buf == nullptr || id != rx_id || count != rx_count) {  // new reply
+    free_rx();
+    rx_buf = (uint8_t *)ps_malloc((size_t)count * TALK_CHUNK_BYTES);
+    rx_flags = (uint8_t *)calloc(count, 1);
+    if (rx_buf == nullptr || rx_flags == nullptr) {
+      display_log("[WARN] Talk: no memory for a reply of %u chunks", (unsigned)count);
+      free_rx();
+      return;
+    }
+    rx_id = id;
+    rx_count = count;
+    rx_size = (size_t)count * TALK_CHUNK_BYTES;
+    rx_start_ms = millis();
+    set_state(RECEIVING);
+  }
+  rx_last_ms = millis();
+  if (rx_flags[index]) return;  // duplicate
+  rx_flags[index] = 1;
+  rx_got++;
+  memcpy(rx_buf + (size_t)index * TALK_CHUNK_BYTES, d + TALK_HEADER_BYTES, len);
+  if (index == count - 1) rx_size = (size_t)index * TALK_CHUNK_BYTES + len;
+  if (rx_got < rx_count) return;
+
+  uint32_t ms = millis() - rx_start_ms;
+  display_log("Talk: received #%u (%u KB) in %lu ms (%.1f KB/s)", (unsigned)rx_id,
+              (unsigned)(rx_size / 1024), (unsigned long)ms, ms > 0 ? rx_size / 1.024f / ms : 0.0f);
+  uint8_t *wav = rx_buf;
+  size_t size = rx_size;
+  rx_buf = nullptr;  // play_voice_data() takes it
+  free_rx();
+  set_state(play_voice_data(wav, size, "reply") ? SPEAKING : IDLE);
+}
+
+// ---- public ----
+
+void update_talk() {
+  if (!ready) return;
+  uint32_t now = millis();
+  switch (state) {
+    case IDLE: {
+      if (now - last_touch_read_ms < TOUCH_PERIOD_MS) break;
+      last_touch_read_ms = now;
+      auto intensities = M5StackChan.TouchSensor.getIntensities();
+      bool touched = intensities[0] > 0 || intensities[1] > 0 || intensities[2] > 0;
+      bool rising = touched && !touch_prev;
+      touch_prev = touched;
+      if (rising && now - idle_since_ms > TOUCH_COOLDOWN_MS) start_listening();
+      break;
+    }
+    case LISTENING:
+      update_listening();
+      break;
+    case SENDING:
+      update_sending();
+      break;
+    case THINKING:
+      if (voice_is_playing()) {  // e.g. the PC played a clip ("unknown") instead of a reply
+        set_state(SPEAKING);
+      } else if (now - state_ms > THINKING_TIMEOUT_MS) {
+        display_log("[WARN] Talk: no reply in %lu s", (unsigned long)(THINKING_TIMEOUT_MS / 1000));
+        set_state(IDLE);
+      }
+      break;
+    case RECEIVING:
+      if (now - rx_last_ms > RECEIVE_TIMEOUT_MS) {
+        display_log("[WARN] Talk: reply #%u incomplete (%u / %u chunks)", (unsigned)rx_id,
+                    (unsigned)rx_got, (unsigned)rx_count);
+        free_rx();
+        set_state(IDLE);
+      }
+      break;
+    case SPEAKING:
+      if (!voice_is_playing()) set_state(IDLE);
+      break;
+  }
+}
+
+void setup_talk(rcl_node_t *node, rclc_executor_t *executor, uint32_t record_ms, uint8_t volume) {
+  speaker_volume = volume;
+  M5.Speaker.setVolume(volume);
+  rec_samples = (size_t)record_ms * MIC_RATE / 1000;
+  rec_buf = (uint8_t *)ps_malloc(WAV_HEADER_BYTES + rec_samples * 2);
+  if (rec_buf == nullptr) {
+    display_log("[ERROR] Talk: no memory for %lu ms of recording", (unsigned long)record_ms);
+    return;
+  }
+
+  // reliable: a lost chunk breaks the WAV. A chunk (1 KB) fits in the reliable stream (~2 KB).
+  rcl_ret_t ret = rclc_publisher_init_default(
+      &mic_pub, node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt8MultiArray),
+      "stackchan/mic/chunk");
+  if (!check(ret, "Talk mic publisher")) return;
+  mic_msg.layout.dim.data = nullptr;
+  mic_msg.layout.dim.size = 0;
+  mic_msg.layout.dim.capacity = 0;
+  mic_msg.layout.data_offset = 0;
+  mic_msg.data.data = mic_data;
+  mic_msg.data.size = 0;
+  mic_msg.data.capacity = sizeof(mic_data);
+
+  ret = rclc_publisher_init_default(
+      &state_pub, node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String), "stackchan/talk/state");
+  if (!check(ret, "Talk state publisher")) return;
+
+  // reliable with a deeper queue on the agent side, so that chunks sent in a burst are kept
+  rmw_qos_profile_t qos = rmw_qos_profile_default;
+  qos.depth = SUB_DEPTH;
+  ret = rclc_subscription_init(&voice_sub, node,
+                               ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, UInt8MultiArray),
+                               "stackchan/voice/chunk", &qos);
+  if (!check(ret, "Talk voice subscriber")) return;
+  voice_msg.layout.dim.data = nullptr;
+  voice_msg.layout.dim.size = 0;
+  voice_msg.layout.dim.capacity = 0;
+  voice_msg.data.data = voice_data;
+  voice_msg.data.size = 0;
+  voice_msg.data.capacity = sizeof(voice_data);
+  ret = rclc_executor_add_subscription(executor, &voice_sub, &voice_msg, &voice_callback,
+                                       ON_NEW_DATA);
+  if (!check(ret, "Talk executor")) return;
+
+  ready = true;
+  set_state(IDLE);
+  display_log("Talk: ready (touch the head to talk, %lu ms)", (unsigned long)record_ms);
+}

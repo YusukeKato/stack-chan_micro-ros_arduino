@@ -52,6 +52,12 @@ static uint32_t next_blink_ms = 0;
 static uint32_t blink_end_ms = 0;
 static bool dirty = true;
 static uint32_t last_draw_ms = 0;
+static FaceMark mark = FACE_MARK_NONE;
+static int mark_phase = 0;  // animation step of the mark
+static uint32_t next_mark_ms = 0;
+
+static const uint32_t MARK_STEP_MS = 400;        // mark animation step
+static const uint16_t LISTENING_COLOR = 0xF8A0;  // red
 
 // ---- drawing ----
 
@@ -146,6 +152,16 @@ static void draw_mouth(int cx) {
   }
 }
 
+static void draw_mark(int cx) {
+  if (mark == FACE_MARK_LISTENING) {  // red dot, blinking slowly
+    if (mark_phase % 2 == 0) canvas.fillCircle(24, 24, 10, LISTENING_COLOR);
+    canvas.drawCircle(24, 24, 14, LISTENING_COLOR);
+  } else if (mark == FACE_MARK_THINKING) {  // "." ".." "..." at the upper right
+    int dots = mark_phase % 3 + 1;
+    for (int i = 0; i < dots; i++) canvas.fillCircle(cx + 100 + i * 18, 28, 5, FG_COLOR);
+  }
+}
+
 static void draw_face() {
   int cx = canvas.width() / 2;
   canvas.fillScreen(BG_COLOR);
@@ -170,6 +186,7 @@ static void draw_face() {
     canvas.drawString("!", cx + 128, 36);
     canvas.setTextSize(1);
   }
+  draw_mark(cx);
   canvas.pushSprite(0, 0);
 }
 
@@ -206,6 +223,14 @@ void face_set_mouth(float level_in) {
   mouth_target = level;  // update_face() moves mouth_level toward it
 }
 
+void face_set_mark(FaceMark new_mark) {
+  if (mark == new_mark) return;
+  mark = new_mark;
+  mark_phase = 0;
+  next_mark_ms = millis() + MARK_STEP_MS;
+  dirty = true;
+}
+
 void update_face() {
   if (!canvas_ok) return;
   uint32_t now = millis();
@@ -218,6 +243,12 @@ void update_face() {
     blinking = true;
     blink_end_ms = now + BLINK_MS;
     next_blink_ms = now + random(BLINK_MIN_MS, BLINK_MAX_MS);
+    dirty = true;
+  }
+
+  if (mark != FACE_MARK_NONE && now >= next_mark_ms) {
+    mark_phase++;
+    next_mark_ms = now + MARK_STEP_MS;
     dirty = true;
   }
 

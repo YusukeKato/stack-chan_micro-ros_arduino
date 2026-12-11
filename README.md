@@ -19,6 +19,9 @@ Node: `stackchan_node`
 | `/stackchan/face/expression` | `std_msgs/msg/String` | subscribe | - | reliable |
 | `/stackchan/face/mouth` | `std_msgs/msg/Float32` | subscribe | - | best effort |
 | `/stackchan/voice/play` | `std_msgs/msg/String` | subscribe | - | reliable |
+| `/stackchan/mic/chunk` | `std_msgs/msg/UInt8MultiArray` | publish | on touch | reliable |
+| `/stackchan/voice/chunk` | `std_msgs/msg/UInt8MultiArray` | subscribe | - | reliable |
+| `/stackchan/talk/state` | `std_msgs/msg/String` | publish | on change | reliable |
 
 Sensor topics are best effort so that publishing never waits for delivery. To subscribe from your own node, use a best effort QoS (e.g. `rclpy.qos.qos_profile_sensor_data`); a reliable subscriber receives nothing. `ros2 topic echo` / `hz` adapt automatically.
 The camera stays reliable because a frame is larger than one UDP packet (best effort cannot split it).
@@ -175,7 +178,7 @@ ros2 topic echo /stackchan/imu
 ```
 
 ### Speaker
-Play a tone with `[frequency Hz, duration ms]` (non-blocking). The volume is set by `SPEAKER_VOLUME` in `config.h`.
+Play a tone with `[frequency Hz, duration ms]` (non-blocking). Off while `ENABLE_TALK = true` (see [Talk](#talk)). The volume is set by `SPEAKER_VOLUME` in `config.h`.
 Range: 0-20000 Hz, 0-10000 ms (out of range is ignored with `[WARN]`). Frequency `0` stops the sound.
 
 ```sh
@@ -240,6 +243,54 @@ The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
 - The license of this repository (MIT) does not apply to the voice clips.
 - If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
+### Talk
+Talk with StackChan: touch the head, speak for 5 seconds, and StackChan answers with its voice. Turn it off with `ENABLE_TALK = false` in `config.h`.
+
+micro_ros_arduino allows only 5 subscriptions, so the tone topic (`/stackchan/tone`, [Speaker](#speaker)) is off while `ENABLE_TALK = true`.
+
+1. Touching the head sensor (front, middle or back) starts recording (`TALK_RECORD_MS`, 5 s by default, 16 kHz / 16 bit / mono). A red dot is shown on the face while recording.
+2. The recording is sent to the PC as a WAV file in 1 KB chunks on `/stackchan/mic/chunk`. "..." is shown on the face until the reply arrives.
+3. The PC node `tools/talk/stackchan_talk.py` turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat, 1-2 sentences) and reads it with VOICEVOX.
+4. The reply WAV comes back in chunks on `/stackchan/voice/chunk` and is played with lip sync.
+
+A chunk (`data` of `UInt8MultiArray`) is a 6 byte header (utterance id, chunk index from 0, number of chunks; uint16 little endian each) followed by up to 1000 bytes of the WAV file. `/stackchan/talk/state` is one of `idle`, `listening`, `sending`, `thinking`, `receiving`, `speaking`.
+Any WAV (16 kHz / 16 bit / mono, up to 1 MB) sent on `/stackchan/voice/chunk` is played, so other nodes can make StackChan speak too.
+
+#### PC node
+You need an [OpenAI API key](https://platform.openai.com/api-keys) (the API is billed separately from ChatGPT subscriptions) and the VOICEVOX engine. No pip packages are needed.
+
+```sh
+docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
+```
+
+```sh
+source /opt/ros/jazzy/setup.bash
+export OPENAI_API_KEY=sk-...
+python3 tools/talk/stackchan_talk.py
+```
+
+| Option | Default | |
+|---|---|---|
+| `--stt-model` | `gpt-4o-mini-transcribe` | speech to text model |
+| `--chat-model` | `gpt-5.4-mini` | reply model |
+| `--system-prompt` | (Japanese, 1-2 sentences) | character and reply length |
+| `--history` | `5` | turns remembered for the next reply |
+| `--speaker` | `8` | VOICEVOX style id (8: 春日部つむぎ) |
+| `--speed` | `1.0` | VOICEVOX speed |
+| `--chunk-interval` | `0.02` | wait between chunks sent to StackChan [s] |
+| `--save-dir` | (none) | save the recorded WAVs (to check the mic) |
+
+The node also reads any text aloud without OpenAI, and publishes what it heard and replied:
+
+```sh
+ros2 topic pub --once /stackchan/talk/say std_msgs/msg/String "{data: こんにちは、スタックチャンです}"
+ros2 topic echo /stackchan/talk/heard
+ros2 topic echo /stackchan/talk/reply
+ros2 topic echo /stackchan/talk/state
+```
+
+When the speech is not recognized, StackChan says `unknown` (わかりません); on an API or network error, `error`. The replies use VOICEVOX:春日部つむぎ (see [Voice clip license](#voice-clip-license) for the credit).
+
 ## License
 The source code is under the [MIT License](LICENSE). The voice clips in `data/voice/` are not: see [Voice clip license](#voice-clip-license).
 
@@ -250,6 +301,7 @@ config.h.example                  # copy to config.h
 partitions.csv                    # flash layout (apps + LittleFS data)
 data/voice/                       # voice clips (written with tools/voice/upload_voice.sh)
 tools/voice/                      # generate_voice.py (VOICEVOX), upload_voice.sh
+tools/talk/                       # stackchan_talk.py (PC side of the conversation)
 src/
   motor.h/.cpp        # joint_states, joint_commands
   camera.h/.cpp       # camera/image/compressed
@@ -259,6 +311,7 @@ src/
   speaker.h/.cpp      # tone
   face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
   voice.h/.cpp        # voice/play (WAV clips in LittleFS, lip sync)
+  talk.h/.cpp         # mic/chunk, voice/chunk, talk/state (conversation)
   display_log.h/.cpp  # logs to Serial and the screen
   ros_utils.h/.cpp    # stamp, string, publish and check helpers
   wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent
