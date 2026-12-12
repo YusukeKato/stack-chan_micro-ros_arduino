@@ -90,7 +90,7 @@ bool init_voice(uint8_t volume) {
   // label "spiffs": the data partition in partitions.csv (formatted as LittleFS)
   fs_ok = LittleFS.begin(false, "/littlefs", 5, "spiffs");
   if (!fs_ok) {
-    display_log("[WARN] Voice: no LittleFS data (write it with tools/voice/upload_voice.sh)");
+    display_log("[WARN] Voice: no LittleFS data (write it with firmware/tools/upload_voice.sh)");
     return false;
   }
   int count = 0;

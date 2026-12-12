@@ -1,2 +1,6 @@
 config.h
 __pycache__/
+# colcon (when built inside the repository)
+build/
+install/
+log/

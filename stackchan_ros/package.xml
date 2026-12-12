@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>stackchan_ros</name>
+  <version>2.4.0</version>
+  <description>PC-side ROS 2 nodes for StackChan running stack-chan_micro-ros_arduino (conversation with OpenAI and VOICEVOX)</description>
+  <maintainer email="YusukeKato@users.noreply.github.com">YusukeKato</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
