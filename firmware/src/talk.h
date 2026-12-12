@@ -18,7 +18,7 @@
 // mic/chunk is reliable with TALK_CHUNK_BYTES per chunk. voice/chunk is best effort with
 // TALK_VOICE_CHUNK_BYTES (one UDP packet: reliable chunks piled up in the agent's queue and
 // arrived late); lost chunks are resent by the PC according to voice/ack.
-// The PC side is the stackchan_talk node in stackchan_ros (speech recognition, reply, VOICEVOX).
+// The PC side is the stackchan_talk node in stackchan_ros2 (speech recognition, reply, VOICEVOX).
 
 static const size_t TALK_HEADER_BYTES = 6;
 static const size_t TALK_CHUNK_BYTES = 1000;

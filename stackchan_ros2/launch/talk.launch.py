@@ -1,11 +1,11 @@
 """Start the StackChan conversation node, and optionally the micro-ROS Agent and VOICEVOX.
 
-  ros2 launch stackchan_ros talk.launch.py
-  ros2 launch stackchan_ros talk.launch.py agent:=true voicevox:=true
+  ros2 launch stackchan_ros2 talk.launch.py
+  ros2 launch stackchan_ros2 talk.launch.py agent:=true voicevox:=true
 
 agent:=true / voicevox:=true run them with Docker (same commands as in the README).
 Leave them false when you already run them yourself (the ports would conflict).
-For options not listed here, use `ros2 run stackchan_ros stackchan_talk --help`.
+For options not listed here, use `ros2 run stackchan_ros2 stackchan_talk --help`.
 """
 
 from launch import LaunchDescription
@@ -31,7 +31,7 @@ def talk_node(context):
             args += [option, value]
     if LaunchConfiguration("no_body").perform(context).lower() in ("true", "1"):
         args.append("--no-body")
-    return [Node(package="stackchan_ros", executable="stackchan_talk", arguments=args, output="screen")]
+    return [Node(package="stackchan_ros2", executable="stackchan_talk", arguments=args, output="screen")]
 
 
 def generate_launch_description():

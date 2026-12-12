@@ -17,7 +17,7 @@ const bool ENABLE_TOUCH = true;
 const bool ENABLE_IMU = true;
 const bool ENABLE_SPEAKER = true;
 const bool ENABLE_VOICE = true;  // voice clips in LittleFS (firmware/tools/upload_voice.sh)
-// conversation with the PC (the stackchan_talk node in stackchan_ros): touch the head to talk.
+// conversation with the PC (the stackchan_talk node in stackchan_ros2): touch the head to talk.
 // micro-ROS allows only 5 subscriptions, so the tone topic (ENABLE_SPEAKER) is off while this is on.
 const bool ENABLE_TALK = false;  // needs an OpenAI API key on the PC
 const uint32_t TALK_RECORD_MS = 8000;  // recording length after a touch

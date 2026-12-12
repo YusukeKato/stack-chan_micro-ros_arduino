@@ -2,7 +2,7 @@ from glob import glob
 
 from setuptools import find_packages, setup
 
-package_name = "stackchan_ros"
+package_name = "stackchan_ros2"
 
 setup(
     name=package_name,
@@ -21,7 +21,7 @@ setup(
     license="MIT",
     entry_points={
         "console_scripts": [
-            "stackchan_talk = stackchan_ros.talk:main",
+            "stackchan_talk = stackchan_ros2.talk:main",
         ],
     },
 )

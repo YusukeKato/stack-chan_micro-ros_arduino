@@ -16,8 +16,8 @@ Topics (chunk = 6 byte header + WAV bytes, see firmware/src/talk.h):
 Requirements: ROS 2 (rclpy), the VOICEVOX engine and OPENAI_API_KEY. No pip packages.
   docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
   export OPENAI_API_KEY=sk-...
-  ros2 run stackchan_ros stackchan_talk
-  (or ros2 launch stackchan_ros talk.launch.py)
+  ros2 run stackchan_ros2 stackchan_talk
+  (or ros2 launch stackchan_ros2 talk.launch.py)
 """
 
 import argparse

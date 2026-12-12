@@ -56,10 +56,10 @@ References:
 The repository holds two parts that are used together:
 
 - `firmware/`: the Arduino sketch written to StackChan. It has a `COLCON_IGNORE` file, so colcon skips it.
-- `stackchan_ros/`: a ROS 2 package (`ament_python`) for the PC: the conversation node and its launch file.
+- `stackchan_ros2/`: a ROS 2 package (`ament_python`) for the PC: the conversation node and its launch file.
 
 ### ROS 2 workspace (PC)
-1. Clone this repository into the `src` folder of a ROS 2 workspace and build it. Only `stackchan_ros` is built.
+1. Clone this repository into the `src` folder of a ROS 2 workspace and build it. Only `stackchan_ros2` is built.
 
 ```sh
 mkdir -p ~/ros2_ws/src
@@ -127,7 +127,7 @@ docker run -it --rm --net=host microros/micro-ros-agent:jazzy udp4 --port 8888 -
 3. To talk with StackChan, start the PC node too (see [Talk](#talk)). The launch file can also start the micro-ROS Agent and VOICEVOX with Docker:
 
 ```sh
-ros2 launch stackchan_ros talk.launch.py agent:=true voicevox:=true
+ros2 launch stackchan_ros2 talk.launch.py agent:=true voicevox:=true
 ```
 
 ## Screen
@@ -288,13 +288,13 @@ docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
 ```sh
 source ~/ros2_ws/install/setup.bash
 export OPENAI_API_KEY=sk-...
-ros2 run stackchan_ros stackchan_talk
+ros2 run stackchan_ros2 stackchan_talk
 ```
 
 Or with the launch file (`agent:=true` / `voicevox:=true` also start the micro-ROS Agent / VOICEVOX with Docker; `engine`, `speaker`, `chat_model`, `stt_model` and `no_body` set the options below):
 
 ```sh
-ros2 launch stackchan_ros talk.launch.py voicevox:=true
+ros2 launch stackchan_ros2 talk.launch.py voicevox:=true
 ```
 
 Main options of `stackchan_talk`: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
@@ -334,9 +334,9 @@ firmware/                           # Arduino sketch (COLCON_IGNORE: skipped by 
     display_log.h/.cpp  # logs to Serial and the screen
     ros_utils.h/.cpp    # stamp, string, publish and check helpers
     wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent
-stackchan_ros/                      # ROS 2 package for the PC (ament_python)
+stackchan_ros2/                     # ROS 2 package for the PC (ament_python)
   package.xml, setup.py, setup.cfg
-  stackchan_ros/talk.py             # stackchan_talk node (PC side of the conversation)
+  stackchan_ros2/talk.py            # stackchan_talk node (PC side of the conversation)
   launch/talk.launch.py             # stackchan_talk (+ micro-ROS Agent, VOICEVOX with Docker)
 ```
 
