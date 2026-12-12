@@ -4,7 +4,7 @@
   <name>stackchan_ros2</name>
   <version>3.0.0</version>
   <description>PC-side ROS 2 nodes for StackChan running stack-chan_micro-ros_arduino (conversation with OpenAI and VOICEVOX)</description>
-  <maintainer email="YusukeKato@users.noreply.github.com">YusukeKato</maintainer>
+  <maintainer email="yusukekato.contact@gmail.com">YusukeKato</maintainer>
   <license>MIT</license>
 
   <exec_depend>rclpy</exec_depend>
