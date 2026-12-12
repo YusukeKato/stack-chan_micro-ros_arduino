@@ -8,11 +8,22 @@ Leave them false when you already run them yourself (the ports would conflict).
 For options not listed here, use `ros2 run stackchan_ros2 stackchan_talk --help`.
 """
 
+import subprocess
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    OpaqueFunction,
+    RegisterEventHandler,
+)
+from launch.event_handlers import OnShutdown
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+AGENT_CONTAINER = "stackchan_micro_ros_agent"
+VOICEVOX_CONTAINER = "stackchan_voicevox"
 
 # launch argument -> stackchan_talk option (empty value: use the node's default)
 TALK_OPTIONS = {
@@ -34,6 +45,18 @@ def talk_node(context):
     return [Node(package="stackchan_ros2", executable="stackchan_talk", arguments=args, output="screen")]
 
 
+def stop_containers(context):
+    # The docker client does not always pass Ctrl+C to the container: stop the ones started here
+    names = [
+        name
+        for arg, name in (("agent", AGENT_CONTAINER), ("voicevox", VOICEVOX_CONTAINER))
+        if LaunchConfiguration(arg).perform(context).lower() in ("true", "1")
+    ]
+    if names:
+        subprocess.run(["docker", "stop", "-t", "2", *names], capture_output=True)
+    return []
+
+
 def generate_launch_description():
     declared = [DeclareLaunchArgument(name, default_value="") for name in TALK_OPTIONS]
     return LaunchDescription(
@@ -45,17 +68,22 @@ def generate_launch_description():
             DeclareLaunchArgument("voicevox", default_value="false", description="run the VOICEVOX engine (Docker)"),
             ExecuteProcess(
                 cmd=[
-                    "docker", "run", "--rm", "--net=host", "microros/micro-ros-agent:jazzy",
+                    "docker", "run", "--rm", "--init", "--name", AGENT_CONTAINER, "--net=host",
+                    "microros/micro-ros-agent:jazzy",
                     "udp4", "--port", LaunchConfiguration("agent_port"), "-v6",
                 ],
                 output="screen",
                 condition=IfCondition(LaunchConfiguration("agent")),
             ),
             ExecuteProcess(
-                cmd=["docker", "run", "--rm", "-p", "50021:50021", "voicevox/voicevox_engine:cpu-latest"],
-                output="log",
+                cmd=[
+                    "docker", "run", "--rm", "--init", "--name", VOICEVOX_CONTAINER,
+                    "-p", "50021:50021", "voicevox/voicevox_engine:cpu-latest",
+                ],
+                output={"stdout": "log", "stderr": "log"},
                 condition=IfCondition(LaunchConfiguration("voicevox")),
             ),
             OpaqueFunction(function=talk_node),
+            RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=stop_containers)])),
         ]
     )

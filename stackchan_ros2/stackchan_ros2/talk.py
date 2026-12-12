@@ -28,6 +28,7 @@ import math
 import os
 import queue
 import random
+import signal
 import struct
 import sys
 import threading
@@ -40,6 +41,7 @@ import wave
 
 import rclpy
 import rclpy.utilities
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
@@ -605,9 +607,11 @@ def main():
     node = TalkNode(args)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C in ros2 launch sends SIGINT twice (terminal and launch): ignore the second
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
 
