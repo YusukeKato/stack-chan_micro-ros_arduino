@@ -1,11 +1,10 @@
-#!/usr/bin/env python3
 """Conversation node for StackChan (PC side).
 
 StackChan records your voice when its head is touched and sends it here as WAV chunks.
 This node turns it into text (OpenAI speech to text), makes a short reply (OpenAI chat),
 reads it with VOICEVOX and sends the WAV back to StackChan.
 
-Topics (chunk = 6 byte header + WAV bytes, see src/talk.h):
+Topics (chunk = 6 byte header + WAV bytes, see firmware/src/talk.h):
   /stackchan/mic/chunk   (std_msgs/UInt8MultiArray, subscribe): recorded voice
   /stackchan/voice/chunk (std_msgs/UInt8MultiArray, publish)  : voice to play
   /stackchan/voice/ack   (std_msgs/Int32MultiArray, subscribe): StackChan's reception progress
@@ -17,7 +16,8 @@ Topics (chunk = 6 byte header + WAV bytes, see src/talk.h):
 Requirements: ROS 2 (rclpy), the VOICEVOX engine and OPENAI_API_KEY. No pip packages.
   docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
   export OPENAI_API_KEY=sk-...
-  python3 tools/talk/stackchan_talk.py
+  ros2 run stackchan_ros2 stackchan_talk
+  (or ros2 launch stackchan_ros2 talk.launch.py)
 """
 
 import argparse
@@ -28,6 +28,7 @@ import math
 import os
 import queue
 import random
+import signal
 import struct
 import sys
 import threading
@@ -39,6 +40,8 @@ import uuid
 import wave
 
 import rclpy
+import rclpy.utilities
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
@@ -597,15 +600,18 @@ def main():
     parser.add_argument(
         "--gesture-step", type=float, default=STEP_SEC, help="wait between gesture poses [s]"
     )
-    args, ros_args = parser.parse_known_args()
+    # ros2 run / ros2 launch add ROS arguments (--ros-args ...): leave them to rclpy
+    args = parser.parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
 
-    rclpy.init(args=[sys.argv[0]] + ros_args)
+    rclpy.init(args=sys.argv)
     node = TalkNode(args)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        # Ctrl+C in ros2 launch sends SIGINT twice (terminal and launch): ignore the second
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
 

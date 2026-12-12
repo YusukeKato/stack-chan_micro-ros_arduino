@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build a LittleFS image from data/ and write it to the data partition of the StackChan.
+# Build a LittleFS image from firmware/data/ and write it to the data partition of the StackChan.
 # Only the data partition is written: the firmware and its settings are kept.
 #
-# Usage (from anywhere): tools/voice/upload_voice.sh [PORT]   (default PORT: /dev/ttyACM0)
+# Usage (from anywhere): firmware/tools/upload_voice.sh [PORT]   (default PORT: /dev/ttyACM0)
 # Needs mklittlefs and esptool from the board package (installed with the M5Stack board),
 # or on PATH (e.g. `pip install esptool`).
 set -euo pipefail
 
 PORT="${1:-/dev/ttyACM0}"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"  # firmware/
 DATA_DIR="$ROOT/data"
 IMAGE="$(mktemp --suffix=.littlefs.bin)"
 trap 'rm -f "$IMAGE"' EXIT

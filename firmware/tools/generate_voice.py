@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the voice clips in data/voice/ with the VOICEVOX engine.
+"""Generate the voice clips in firmware/data/voice/ with the VOICEVOX engine.
 
 Start the engine first (CPU version):
   docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
 
-Then run from the repository root:
-  python3 tools/voice/generate_voice.py
+Then run (from anywhere):
+  python3 firmware/tools/generate_voice.py
 
 Output: 16 kHz / 16 bit / mono WAV, peak-normalized to -1 dBFS (the speaker is small).
 Voice: VOICEVOX:春日部つむぎ (credit required, see README).
@@ -49,6 +49,9 @@ VOICES = {
     "failure": "失敗しました",
 }
 
+DEFAULT_OUT = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "voice")
+)  # firmware/data/voice
 SPEAKER_ID = 8  # 春日部つむぎ (ノーマル)
 SAMPLE_RATE = 16000
 PEAK_DBFS = -1.0
@@ -98,7 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--engine", default="http://localhost:50021", help="VOICEVOX engine URL")
     parser.add_argument("--speaker", type=int, default=SPEAKER_ID, help="VOICEVOX style id")
-    parser.add_argument("--out", default="data/voice", help="output directory")
+    parser.add_argument("--out", default=DEFAULT_OUT, help="output directory")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)

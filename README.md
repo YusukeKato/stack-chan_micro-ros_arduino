@@ -53,21 +53,41 @@ References:
 - [micro-ROS/micro_ros_arduino](https://github.com/micro-ROS/micro_ros_arduino)
 
 ## Usage
-1. Clone this repository.
+The repository holds two parts that are used together:
+
+- `firmware/`: the Arduino sketch written to StackChan. It has a `COLCON_IGNORE` file, so colcon skips it.
+- `stackchan_ros2/`: a ROS 2 package (`ament_python`) for the PC: the conversation node and its launch file.
+
+### ROS 2 workspace (PC)
+1. Clone this repository into the `src` folder of a ROS 2 workspace and build it. Only `stackchan_ros2` is built.
 
 ```sh
+mkdir -p ~/ros2_ws/src
+cd ~/ros2_ws/src
 git clone https://github.com/YusukeKato/stack-chan_micro-ros_arduino.git
+cd ~/ros2_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install
+source install/setup.bash
 ```
 
-2. Copy `config.h.example` to `config.h` and edit it (Wi-Fi, micro-ROS Agent address, feature on/off).
-3. micro_ros_arduino 3.0.0-iron has no prebuilt library for ESP32-S3 (CoreS3). Copy the ESP32 one, otherwise the build fails. Do this again after reinstalling or updating micro_ros_arduino.
+Add `source ~/ros2_ws/install/setup.bash` to `~/.bashrc` to use it in every terminal. The firmware steps below run in `~/ros2_ws/src/stack-chan_micro-ros_arduino`.
+
+### Firmware (StackChan)
+1. Copy `firmware/config.h.example` to `firmware/config.h` and edit it (Wi-Fi, micro-ROS Agent address, feature on/off).
+
+```sh
+cp firmware/config.h.example firmware/config.h
+```
+
+2. micro_ros_arduino 3.0.0-iron has no prebuilt library for ESP32-S3 (CoreS3). Copy the ESP32 one, otherwise the build fails. Do this again after reinstalling or updating micro_ros_arduino.
 
 ```sh
 mkdir -p ~/Arduino/libraries/micro_ros_arduino/src/esp32s3
 cp ~/Arduino/libraries/micro_ros_arduino/src/esp32/libmicroros.a ~/Arduino/libraries/micro_ros_arduino/src/esp32s3/
 ```
 
-4. Allow access to the serial port of your StackChan (e.g. `/dev/ttyACM0`). You can find the port with `arduino-cli board list`.
+3. Allow access to the serial port of your StackChan (e.g. `/dev/ttyACM0`). You can find the port with `arduino-cli board list`.
 
 ```sh
 sudo chmod a+rw /dev/ttyACM0
@@ -79,30 +99,36 @@ The setting is reset when the StackChan is reconnected. To allow it permanently,
 sudo usermod -aG dialout $USER
 ```
 
-5. Upload the program to your StackChan with Arduino IDE, or with arduino-cli:
+4. Upload the program to your StackChan with Arduino IDE (open `firmware/firmware.ino`), or with arduino-cli:
 
 ```sh
-arduino-cli compile -b m5stack:esp32:m5stack_cores3 .
-arduino-cli upload -b m5stack:esp32:m5stack_cores3 -p <PORT> .
+arduino-cli compile -b m5stack:esp32:m5stack_cores3 firmware
+arduino-cli upload -b m5stack:esp32:m5stack_cores3 -p <PORT> firmware
 ```
 
 Replace `<PORT>` with the serial port of your StackChan (e.g. `/dev/ttyACM0`).
 
-The sketch folder has its own `partitions.csv` (apps 3 MB x2 and a 9.9 MB data area for the voice clips); the build uses it instead of the board's default layout. The upload size limit shown by arduino-cli is still the default 1.25 MB.
+The sketch folder (`firmware/`) has its own `partitions.csv` (apps 3 MB x2 and a 9.9 MB data area for the voice clips); the build uses it instead of the board's default layout. The upload size limit shown by arduino-cli is still the default 1.25 MB.
 
-6. Write the voice clips to your StackChan (once, and again when you change `data/`). See [Voice](#voice).
+5. Write the voice clips to your StackChan (once, and again when you change `firmware/data/`). See [Voice](#voice).
 
 ```sh
-tools/voice/upload_voice.sh <PORT>
+firmware/tools/upload_voice.sh <PORT>
 ```
 
-7. Start micro-ROS Agent.
+### Run
+1. Start micro-ROS Agent.
 
 ```sh
 docker run -it --rm --net=host microros/micro-ros-agent:jazzy udp4 --port 8888 -v6
 ```
 
-8. Press the reset button on your StackChan to restart it.
+2. Press the reset button on your StackChan to restart it.
+3. To talk with StackChan, start the PC node too (see [Talk](#talk)). The launch file can also start the micro-ROS Agent and VOICEVOX with Docker:
+
+```sh
+ros2 launch stackchan_ros2 talk.launch.py agent:=true voicevox:=true
+```
 
 ## Screen
 With `ENABLE_FACE = true` (default), the screen shows the logs below until the micro-ROS Agent is connected and the ROS 2 setup is done, then switches to the face (see [Face](#face)). Logs keep going to Serial. With `ENABLE_FACE = false`, the screen keeps showing the logs.
@@ -137,7 +163,7 @@ ros2 topic echo /stackchan/joint_states
 ```
 
 ### Camera
-Off by default: turn it on with `ENABLE_CAMERA = true` in `config.h`. JPEG, 160 x 120, 5 Hz. Settings are at the top of `src/camera.cpp`.
+Off by default: turn it on with `ENABLE_CAMERA = true` in `config.h`. JPEG, 160 x 120, 5 Hz. Settings are at the top of `firmware/src/camera.cpp`.
 A frame must fit in one micro-ROS message (about 2 KB), and frames near that limit broke the micro-ROS Agent. The JPEG quality is adjusted per frame (5-30) to keep frames below 1700 bytes. The Camera line on the screen shows the size and quality.
 
 ```sh
@@ -228,21 +254,21 @@ Quote `yes` and `no` on the command line: YAML reads them as `True` / `False` ot
 | `failure` | 失敗しました | | |
 
 Add or change clips:
-1. Edit `VOICES` in `tools/voice/generate_voice.py` (name -> text) and run it with the [VOICEVOX](https://voicevox.hiroshiba.jp/) engine. Any WAV can also be put in `data/voice/` by hand; 16 kHz / 16 bit / mono is recommended (lip sync works only with 16 bit mono).
+1. Edit `VOICES` in `firmware/tools/generate_voice.py` (name -> text) and run it with the [VOICEVOX](https://voicevox.hiroshiba.jp/) engine. Any WAV can also be put in `firmware/data/voice/` by hand; 16 kHz / 16 bit / mono is recommended (lip sync works only with 16 bit mono).
 
 ```sh
 docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
-python3 tools/voice/generate_voice.py
+python3 firmware/tools/generate_voice.py
 ```
 
-2. Write them with `tools/voice/upload_voice.sh <PORT>`. Only the data partition is written; the firmware stays. The data area holds about 5 minutes of 16 kHz audio.
+2. Write them with `firmware/tools/upload_voice.sh <PORT>`. Only the data partition is written; the firmware stays. The data area holds about 5 minutes of 16 kHz audio.
 
 #### Voice clip license
-The voice clips in `data/voice/` were made with VOICEVOX:春日部つむぎ.
+The voice clips in `firmware/data/voice/` were made with VOICEVOX:春日部つむぎ.
 
 - They follow the [VOICEVOX terms of use](https://voicevox.hiroshiba.jp/term/) and the [VOICEVOX「春日部つむぎ」terms of use](https://tsumugi-official.studio.site/rule): they can be used for commercial and non-commercial purposes with the credit `VOICEVOX:春日部つむぎ` shown somewhere (e.g. in a video or its description).
 - The license of this repository (MIT) does not apply to the voice clips.
-- If you use or redistribute the voice clips, or voices you generate with `tools/voice/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
+- If you use or redistribute the voice clips, or voices you generate with `firmware/tools/generate_voice.py`, you must follow these terms yourself. Another VOICEVOX voice has its own terms.
 
 ### Talk
 Touch the head and speak (up to 8 s); StackChan answers with its voice. Off by default: set `ENABLE_TALK = true` in `config.h`. While it is on, the tone topic (`/stackchan/tone`) is off (micro-ROS allows only 5 subscriptions).
@@ -251,7 +277,7 @@ Touch the head and speak (up to 8 s); StackChan answers with its voice. Off by d
 2. The recording goes to the PC node, which makes a short reply with the OpenAI API and reads it with VOICEVOX ("..." on the face while waiting).
 3. StackChan plays the reply with lip sync.
 
-The chunk format and the protocol are described in `src/talk.h`.
+The chunk format and the protocol are described in `firmware/src/talk.h`.
 
 PC node (needs an [OpenAI API key](https://platform.openai.com/api-keys), billed separately from ChatGPT):
 
@@ -260,12 +286,18 @@ docker run --rm -p 50021:50021 voicevox/voicevox_engine:cpu-latest
 ```
 
 ```sh
-source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
 export OPENAI_API_KEY=sk-...
-python3 tools/talk/stackchan_talk.py
+ros2 run stackchan_ros2 stackchan_talk
 ```
 
-Main options: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
+Or with the launch file (`agent:=true` / `voicevox:=true` also start the micro-ROS Agent / VOICEVOX with Docker; `engine`, `speaker`, `chat_model`, `stt_model` and `no_body` set the options below):
+
+```sh
+ros2 launch stackchan_ros2 talk.launch.py voicevox:=true
+```
+
+Main options of `stackchan_talk`: `--chat-model` (default `gpt-5.4-mini`), `--stt-model` (`gpt-4o-mini-transcribe`), `--system-prompt`, `--speaker` (VOICEVOX style id, `8`: 春日部つむぎ). See `--help` for all.
 
 StackChan also moves when asked (OpenAI function calling): look at an angle (e.g. 「右を向いて」「上を向いて」; left / right as seen from StackChan), nod, shake its head, change the expression. The face goes back to neutral 2 s after the reply (`--reset-delay`); the head keeps its angle until told otherwise (e.g. 「正面を向いて」). Nods and head shakes start and end at the front. The node publishes to `/stackchan/joint_commands` and `/stackchan/face/expression`; turn it off with `--no-body`.
 
@@ -279,32 +311,36 @@ ros2 topic pub --once /stackchan/talk/say std_msgs/msg/String "{data: こんに�
 The replies use VOICEVOX:春日部つむぎ (see [Voice clip license](#voice-clip-license)).
 
 ## License
-The source code is under the [MIT License](LICENSE). The voice clips in `data/voice/` are not: see [Voice clip license](#voice-clip-license).
+The source code is under the [MIT License](LICENSE). The voice clips in `firmware/data/voice/` are not: see [Voice clip license](#voice-clip-license).
 
 ## File Structure
 ```
-stack-chan_micro-ros_arduino.ino  # main: Wi-Fi, micro-ROS node, executor
-config.h.example                  # copy to config.h
-partitions.csv                    # flash layout (apps + LittleFS data)
-data/voice/                       # voice clips (written with tools/voice/upload_voice.sh)
-tools/voice/                      # generate_voice.py (VOICEVOX), upload_voice.sh
-tools/talk/                       # stackchan_talk.py (PC side of the conversation)
-src/
-  motor.h/.cpp        # joint_states, joint_commands
-  camera.h/.cpp       # camera/image/compressed
-  battery.h/.cpp      # battery_state
-  touch.h/.cpp        # touch_intensities
-  imu.h/.cpp          # imu
-  speaker.h/.cpp      # tone
-  face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
-  voice.h/.cpp        # voice/play (WAV clips in LittleFS, lip sync)
-  talk.h/.cpp         # mic/chunk, voice/chunk, talk/state (conversation)
-  display_log.h/.cpp  # logs to Serial and the screen
-  ros_utils.h/.cpp    # stamp, string, publish and check helpers
-  wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent
+firmware/                           # Arduino sketch (COLCON_IGNORE: skipped by colcon)
+  firmware.ino                      # main: Wi-Fi, micro-ROS node, executor
+  config.h.example                  # copy to config.h
+  partitions.csv                    # flash layout (apps + LittleFS data)
+  data/voice/                       # voice clips (written with tools/upload_voice.sh)
+  tools/                            # generate_voice.py (VOICEVOX), upload_voice.sh
+  src/
+    motor.h/.cpp        # joint_states, joint_commands
+    camera.h/.cpp       # camera/image/compressed
+    battery.h/.cpp      # battery_state
+    touch.h/.cpp        # touch_intensities
+    imu.h/.cpp          # imu
+    speaker.h/.cpp      # tone
+    face.h/.cpp         # face/expression, face/mouth (face drawn on the screen)
+    voice.h/.cpp        # voice/play (WAV clips in LittleFS, lip sync)
+    talk.h/.cpp         # mic/chunk, voice/chunk, talk/state (conversation)
+    display_log.h/.cpp  # logs to Serial and the screen
+    ros_utils.h/.cpp    # stamp, string, publish and check helpers
+    wifi_transport.h/.cpp  # Wi-Fi UDP transport to the micro-ROS Agent
+stackchan_ros2/                     # ROS 2 package for the PC (ament_python)
+  package.xml, setup.py, setup.cfg
+  stackchan_ros2/talk.py            # stackchan_talk node (PC side of the conversation)
+  launch/talk.launch.py             # stackchan_talk (+ micro-ROS Agent, VOICEVOX with Docker)
 ```
 
 ## Format
 ```sh
-clang-format -i -style=file *.ino src/*.cpp src/*.h
+clang-format -i -style=file firmware/*.ino firmware/src/*.cpp firmware/src/*.h
 ```
