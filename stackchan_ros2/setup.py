@@ -16,7 +16,7 @@ setup(
     install_requires=["setuptools"],
     zip_safe=True,
     maintainer="YusukeKato",
-    maintainer_email="YusukeKato@users.noreply.github.com",
+    maintainer_email="yusukekato.contact@gmail.com",
     description="PC-side ROS 2 nodes for StackChan (conversation with OpenAI and VOICEVOX)",
     license="MIT",
     entry_points={
